@@ -13,7 +13,7 @@ official postmarketOS project and has not been reviewed upstream.
 | Recipe | Version | What it changes |
 |---|---|---|
 | `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r15 | Kernel fixes for the cameras and phase detection data capture |
-| `temp/libcamera` | 99990.7.2-r16 | Autofocus and image quality in the software ISP, and tuning files |
+| `temp/libcamera` | 99990.7.2-r17 | Autofocus and image quality in the software ISP, and tuning files |
 
 ## Cameras
 
@@ -61,6 +61,8 @@ about 25 cm away.
 - This unit uses the SA3103 actuator. Vendor files show the phone also shipped
   with an LC898217XC, which is untested with these calibration values.
 - The `sa,sa3103` compatible string has no registered vendor prefix.
+- The colour matrices come from another sensor (IMX363), not a calibration. The
+  front camera uses them at reduced strength, chosen by eye in one light.
 
 ## Building
 
