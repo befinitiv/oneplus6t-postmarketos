@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 5 Nov 2026 10:21:48 +0100
+Subject: [PATCH] media: qcom: camss: vfe-17x: Use the write master wired to
+ each RDI
+
+On VFE 170/175 the bus write master n takes its data from RDI n. The driver
+reserved the first free write master instead, so starting RDI1 while RDI0
+is idle made RDI1's buffers receive RDI0's data (or nothing), with RDI1's
+buffer size: with both running, the image went to the RDI1 buffers and
+overran them (SMMU context faults).
+
+Reserve the write master with the same index as the RDI line.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ .../media/platform/qcom/camss/camss-vfe-17x.c    | 16 ++++++++++------
+ 1 file changed, 10 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe-17x.c b/drivers/media/platform/qcom/camss/camss-vfe-17x.c
+index e5ee7e7..64c0b5d 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe-17x.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe-17x.c
+@@ -400,11 +400,18 @@ static int vfe_get_output(struct vfe_line *line)
+ 
+ 	output->wm_num = 1;
+ 
+-	wm_idx = vfe_reserve_wm(vfe, line->id);
+-	if (wm_idx < 0) {
++	/*
++	 * Each RDI input is wired to the bus write master with the same
++	 * index, so the first free write master can't be used: an RDI
++	 * started while a lower one is idle would get the wrong input.
++	 */
++	wm_idx = line->id;
++	if (wm_idx >= ARRAY_SIZE(vfe->wm_output_map) ||
++	    vfe->wm_output_map[wm_idx] != VFE_LINE_NONE) {
+ 		dev_err(vfe->camss->dev, "Can not reserve wm\n");
+-		goto error_get_wm;
++		goto error;
+ 	}
++	vfe->wm_output_map[wm_idx] = line->id;
+ 	output->wm_idx[0] = wm_idx;
+ 
+ 	output->drop_update_idx = 0;
+@@ -413,9 +420,6 @@ static int vfe_get_output(struct vfe_line *line)
+ 
+ 	return 0;
+ 
+-error_get_wm:
+-	vfe_release_wm(vfe, output->wm_idx[0]);
+-	output->state = VFE_OUTPUT_OFF;
+ error:
+ 	spin_unlock_irqrestore(&vfe->output_lock, flags);
+ 

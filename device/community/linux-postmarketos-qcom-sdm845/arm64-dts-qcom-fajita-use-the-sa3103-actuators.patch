@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 5 Nov 2026 10:21:48 +0100
+Subject: [PATCH] arm64: dts: qcom: sdm845-oneplus-fajita: Use the SA3103 focus
+ actuators
+
+The fajita camera modules' focus actuators sit at 0x0c on the rear IMX519
+bus and 0x0d on the IMX376K bus. Nothing answers at 0x72/0x74 on fajita, so
+every position write failed with -ENXIO and the lens was never driven.
+
+Point the camera nodes at the SA3103 actuators.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ .../boot/dts/qcom/sdm845-oneplus-fajita.dts   | 33 +++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-oneplus-fajita.dts b/arch/arm64/boot/dts/qcom/sdm845-oneplus-fajita.dts
+index 7ffcad2..5f302d6 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-oneplus-fajita.dts
++++ b/arch/arm64/boot/dts/qcom/sdm845-oneplus-fajita.dts
+@@ -43,6 +43,39 @@
+ 	};
+ };
+ 
++/*
++ * The OnePlus 6T camera modules use an SA3103 focus actuator instead of the
++ * LC898217XC found on the OnePlus 6; it sits at a different address.
++ */
++/delete-node/ &rear_cam_actuator;
++/delete-node/ &sub_cam_actuator;
++
++&cci_i2c0 {
++	rear_cam_sa3103: actuator@c {
++		compatible = "sa,sa3103";
++		reg = <0x0c>;
++		vana-supply = <&main_cam_vaf>;
++		vdd-supply = <&cam_vio_1p8>;
++	};
++};
++
++&cci_i2c1 {
++	sub_cam_sa3103: actuator@d {
++		compatible = "sa,sa3103";
++		reg = <0x0d>;
++		vana-supply = <&sub_cam_vaf>;
++		vdd-supply = <&cam_vio_1p8>;
++	};
++};
++
++&rear_cam {
++	lens-focus = <&rear_cam_sa3103>;
++};
++
++&sub_cam {
++	lens-focus = <&sub_cam_sa3103>;
++};
++
+ &display_panel {
+ 	status = "okay";
+ 

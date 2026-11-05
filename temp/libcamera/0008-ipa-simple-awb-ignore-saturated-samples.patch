@@ -1,0 +1,170 @@
+From bf0f16d8bb19e7375b64e9aae0ec9503b10c3731 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 2 Nov 2026 14:46:00 +0100
+Subject: [PATCH] ipa: simple: awb: Ignore samples with a saturated channel
+
+Clipped highlights are neutral whatever the illuminant. Including them in
+the grey-world sums pulls the red and blue gains towards 1, which leaves
+sensors with a strong green response (most of them) with a green cast
+whenever a bright window or lamp is in view.
+
+Collect separate RGB sums of the samples without a saturated channel in
+SwStatsCpu and use them for white balance, falling back to all samples
+when most of the frame is saturated.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ .../internal/software_isp/swisp_stats.h       |  9 +++++
+ src/ipa/simple/algorithms/awb.cpp             | 15 +++++++-
+ src/libcamera/software_isp/swstats_cpu.cpp    | 38 +++++++++++++++++--
+ 3 files changed, 57 insertions(+), 5 deletions(-)
+
+diff --git a/include/libcamera/internal/software_isp/swisp_stats.h b/include/libcamera/internal/software_isp/swisp_stats.h
+index f0d75cc..608ceb2 100644
+--- a/include/libcamera/internal/software_isp/swisp_stats.h
++++ b/include/libcamera/internal/software_isp/swisp_stats.h
+@@ -56,6 +56,15 @@ struct SwIspStats {
+ 	 * \brief Number of green samples within the focus window
+ 	 */
+ 	uint32_t focusSamples;
++	/**
++	 * \brief Sums of colour channels of the sampled pixels that have no
++	 * saturated channel, for white balance
++	 */
++	RGB<uint64_t> awbSum_;
++	/**
++	 * \brief Number of samples contributing to awbSum_
++	 */
++	uint32_t awbCount;
+ };
+ 
+ } /* namespace libcamera */
+diff --git a/src/ipa/simple/algorithms/awb.cpp b/src/ipa/simple/algorithms/awb.cpp
+index 05155c8..a8e87b1 100644
+--- a/src/ipa/simple/algorithms/awb.cpp
++++ b/src/ipa/simple/algorithms/awb.cpp
+@@ -65,13 +65,24 @@ void Awb::process(IPAContext &context,
+ 	 */
+ 	const uint64_t nPixels = std::accumulate(
+ 		histogram.begin(), histogram.end(), uint64_t(0));
+-	const uint64_t offset = blackLevel * nPixels;
++
++	/*
++	 * Prefer the sums that leave out samples with a saturated channel:
++	 * clipped highlights are neutral whatever the illuminant and would
++	 * bias the gains towards 1. Fall back to all samples when most of the
++	 * frame is saturated.
++	 */
++	const bool useUnsaturated = stats->awbCount >= nPixels / 8;
++	const RGB<uint64_t> &rawSum = useUnsaturated ? stats->awbSum_ : stats->sum_;
++	const uint64_t count = useUnsaturated ? stats->awbCount : nPixels;
++
++	const uint64_t offset = blackLevel * count;
+ 	const uint64_t minValid = 1;
+ 	/*
+ 	 * Make sure the sums are at least minValid, while preventing unsigned
+ 	 * integer underflow.
+ 	 */
+-	const RGB<uint64_t> sum = stats->sum_.max(offset + minValid) - offset;
++	const RGB<uint64_t> sum = rawSum.max(offset + minValid) - offset;
+ 
+ 	/*
+ 	 * Calculate red and blue gains for AWB.
+diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+index 4086fb6..aeb6ad9 100644
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -172,6 +172,13 @@ static constexpr unsigned int kRedYMul = 77; /* 0.299 * 256 */
+ static constexpr unsigned int kGreenYMul = 150; /* 0.587 * 256 */
+ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 
++/*
++ * Samples with any channel at or above this (8-bit scaled) level are left
++ * out of the white balance sums: clipped highlights look neutral whatever
++ * the illuminant and pull the white balance gains towards 1.
++ */
++static constexpr unsigned int kAwbSaturation = 235;
++
+ #define SWSTATS_START_LINE_STATS(pixel_t) \
+ 	pixel_t r, g, g2, b;              \
+ 	uint64_t yVal;                    \
+@@ -184,7 +191,12 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 	int focusPrevG = -1;              \
+ 	uint64_t focusSum = 0;            \
+ 	uint64_t focusGreenSum = 0;       \
+-	uint32_t focusSamples = 0;
++	uint32_t focusSamples = 0;        \
++                                          \
++	uint64_t awbR = 0;                \
++	uint64_t awbG = 0;                \
++	uint64_t awbB = 0;                \
++	uint32_t awbN = 0;
+ 
+ #define SWSTATS_ACCUMULATE_LINE_STATS(div) \
+ 	sumR += r;                         \
+@@ -206,7 +218,16 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 		focusGreenSum += g;        \
+ 		focusSamples++;            \
+ 	}                                  \
+-	focusIdx++;
++	focusIdx++;                        \
++                                           \
++	if (r < kAwbSaturation * (div) &&  \
++	    g < kAwbSaturation * (div) &&  \
++	    b < kAwbSaturation * (div)) {  \
++		awbR += r;                 \
++		awbG += g;                 \
++		awbB += b;                 \
++		awbN++;                    \
++	}
+ 
+ #define SWSTATS_FINISH_LINE_STATS()        \
+ 	stats.sum_.r() += sumR;            \
+@@ -214,7 +235,11 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 	stats.sum_.b() += sumB;            \
+ 	stats.focusSum += focusSum;        \
+ 	stats.focusGreenSum += focusGreenSum; \
+-	stats.focusSamples += focusSamples;
++	stats.focusSamples += focusSamples; \
++	stats.awbSum_.r() += awbR;         \
++	stats.awbSum_.g() += awbG;         \
++	stats.awbSum_.b() += awbB;         \
++	stats.awbCount += awbN;
+ 
+ void SwStatsCpu::statsBGGR8Line0(const uint8_t *src[], SwIspStats &stats)
+ {
+@@ -445,6 +470,8 @@ void SwStatsCpu::startFrame(uint32_t frame)
+ 		s.focusSum = 0;
+ 		s.focusGreenSum = 0;
+ 		s.focusSamples = 0;
++		s.awbSum_ = RGB<uint64_t>({ 0, 0, 0 });
++		s.awbCount = 0;
+ 	}
+ }
+ 
+@@ -465,6 +492,8 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+ 		sharedStats_->focusSum = 0;
+ 		sharedStats_->focusGreenSum = 0;
+ 		sharedStats_->focusSamples = 0;
++		sharedStats_->awbSum_ = RGB<uint64_t>({ 0, 0, 0 });
++		sharedStats_->awbCount = 0;
+ 		for (const auto &s : stats_) {
+ 			sharedStats_->sum_ += s.sum_;
+ 			for (unsigned int j = 0; j < SwIspStats::kYHistogramSize; j++)
+@@ -472,9 +501,12 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+ 			sharedStats_->focusSum += s.focusSum;
+ 			sharedStats_->focusGreenSum += s.focusGreenSum;
+ 			sharedStats_->focusSamples += s.focusSamples;
++			sharedStats_->awbSum_ += s.awbSum_;
++			sharedStats_->awbCount += s.awbCount;
+ 		}
+ 
+ 		sharedStats_->sum_ >>= sumShift_;
++		sharedStats_->awbSum_ >>= sumShift_;
+ 	}
+ 
+ 	sharedStats_->valid = valid;
+-- 
+2.56.0
+

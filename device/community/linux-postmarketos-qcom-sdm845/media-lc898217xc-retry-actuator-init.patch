@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 5 Nov 2026 10:21:48 +0100
+Subject: [PATCH] media: i2c: lc898217xc: Retry the actuator initialisation
+
+On the OnePlus 6T the first CCI transfer to the SA3103 actuator after
+power up times out on about one boot in three, probe then fails and the
+main camera ends up without a focus lens (and without a media link to its
+sensor). Retry the initialisation a few times.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ drivers/media/i2c/lc898217xc.c | 22 ++++++++++++++++++----
+ 1 file changed, 18 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/i2c/lc898217xc.c b/drivers/media/i2c/lc898217xc.c
+index 998eea7..123800a 100644
+--- a/drivers/media/i2c/lc898217xc.c
++++ b/drivers/media/i2c/lc898217xc.c
+@@ -113,13 +113,27 @@ static int lc898217xc_chip_init(struct lc898217xc *lc898217xc)
+ 	struct i2c_client *client = v4l2_get_subdevdata(&lc898217xc->sd);
+ 	int ret;
+ 
++	unsigned int attempt;
++
+ 	if (!lc898217xc->chip->init)
+ 		return 0;
+ 
+-	ret = lc898217xc->chip->init(lc898217xc);
+-	if (ret)
+-		dev_err(&client->dev, "failed to initialize actuator: %d\n",
+-			ret);
++	/*
++	 * The first CCI transfer after powering up occasionally times out on
++	 * the OnePlus 6T (probe then fails and the camera has no lens), try
++	 * again a few times.
++	 */
++	for (attempt = 1; attempt <= 3; attempt++) {
++		ret = lc898217xc->chip->init(lc898217xc);
++		if (!ret)
++			return 0;
++
++		dev_warn(&client->dev, "actuator init attempt %u failed: %d\n",
++			 attempt, ret);
++		usleep_range(10000, 12000);
++	}
++
++	dev_err(&client->dev, "failed to initialize actuator: %d\n", ret);
+ 
+ 	return ret;
+ }

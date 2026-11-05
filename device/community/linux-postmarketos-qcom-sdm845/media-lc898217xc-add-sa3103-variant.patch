@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 5 Nov 2026 10:21:48 +0100
+Subject: [PATCH] media: i2c: lc898217xc: Add the SA3103 variant
+
+The OnePlus 6T (fajita) camera modules use an SA3103 closed-loop VCM
+driver instead of the LC898217XC used on the OnePlus 6.
+
+SA3103 register layout (from the vendor camera module config, verified
+on hardware):
+  0x81 bit0  servo enable; position writes are ignored until set
+  0x82/0x83  12-bit target position, big endian
+  0x84/0x85  current hall-measured position
+
+Add a per-chip description to the driver and an SA3103 entry that writes
+the servo enable after every power-up.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ drivers/media/i2c/lc898217xc.c | 83 ++++++++++++++++++++++++++++++++--
+ 1 file changed, 78 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/media/i2c/lc898217xc.c b/drivers/media/i2c/lc898217xc.c
+index 89bb5c1..998eea7 100644
+--- a/drivers/media/i2c/lc898217xc.c
++++ b/drivers/media/i2c/lc898217xc.c
+@@ -4,6 +4,7 @@
+ #include <linux/delay.h>
+ #include <linux/i2c.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regmap.h>
+ #include <linux/regulator/consumer.h>
+@@ -22,12 +23,36 @@
+ #define LC898217XC_FOCUS_STEPS 1
+ #define LC898217XC_DAC_ADDR CCI_REG16(0x84)
+ 
++/*
++ * SA3103: closed-loop VCM driver found in some OnePlus 6T (fajita) camera
++ * modules in place of the LC898217XC. The register layout was derived from
++ * the vendor camera module configuration and verified on hardware:
++ *  - 0x81 bit 0 enables the servo; position writes are ignored until set
++ *  - 0x82/0x83 hold the 12-bit target position (big endian)
++ *  - 0x84/0x85 read back the current (hall-measured) position
++ * Low codes focus towards infinity, high codes towards macro.
++ */
++#define SA3103_MAX_FOCUS_POS (4096 - 1)
++#define SA3103_SERVO_REG CCI_REG8(0x81)
++#define SA3103_SERVO_ENABLE BIT(0)
++#define SA3103_TARGET_ADDR CCI_REG16(0x82)
++
++struct lc898217xc;
++
++struct lc898217xc_chip {
++	u32 dac_reg;
++	s32 max_pos;
++	/* Optional: called after power-on, before controls are restored */
++	int (*init)(struct lc898217xc *lc898217xc);
++};
++
+ static const char *const lc898217xc_supply_names[] = {
+ 	"vdd",
+ 	"vana",
+ };
+ 
+ struct lc898217xc {
++	const struct lc898217xc_chip *chip;
+ 	struct regulator_bulk_data supplies[ARRAY_SIZE(lc898217xc_supply_names)];
+ 	struct v4l2_ctrl_handler ctrls;
+ 	struct v4l2_subdev sd;
+@@ -44,7 +69,7 @@ static int lc898217xc_set_dac(struct lc898217xc *lc898217xc, u16 val)
+ 	struct i2c_client *client = v4l2_get_subdevdata(&lc898217xc->sd);
+ 	int ret;
+ 
+-	ret = cci_write(lc898217xc->regmap, LC898217XC_DAC_ADDR, val, NULL);
++	ret = cci_write(lc898217xc->regmap, lc898217xc->chip->dac_reg, val, NULL);
+ 	if (ret)
+ 		dev_err(&client->dev, "failed to set DAC: %d\n", ret);
+ 
+@@ -77,6 +102,28 @@ static int __maybe_unused lc898217xc_runtime_suspend(struct device *dev)
+ 	return 0;
+ }
+ 
++static int sa3103_init(struct lc898217xc *lc898217xc)
++{
++	return cci_write(lc898217xc->regmap, SA3103_SERVO_REG,
++			 SA3103_SERVO_ENABLE, NULL);
++}
++
++static int lc898217xc_chip_init(struct lc898217xc *lc898217xc)
++{
++	struct i2c_client *client = v4l2_get_subdevdata(&lc898217xc->sd);
++	int ret;
++
++	if (!lc898217xc->chip->init)
++		return 0;
++
++	ret = lc898217xc->chip->init(lc898217xc);
++	if (ret)
++		dev_err(&client->dev, "failed to initialize actuator: %d\n",
++			ret);
++
++	return ret;
++}
++
+ static int __maybe_unused lc898217xc_runtime_resume(struct device *dev)
+ {
+ 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
+@@ -89,9 +136,13 @@ static int __maybe_unused lc898217xc_runtime_resume(struct device *dev)
+ 		return ret;
+ 	}
+ 
+-	__v4l2_ctrl_handler_setup(&lc898217xc->ctrls);
++	ret = lc898217xc_chip_init(lc898217xc);
++	if (ret) {
++		lc898217xc_power_off(lc898217xc);
++		return ret;
++	}
+ 
+-	return ret;
++	return __v4l2_ctrl_handler_setup(&lc898217xc->ctrls);
+ }
+ 
+ static int lc898217xc_set_ctrl(struct v4l2_ctrl *ctrl)
+@@ -143,7 +194,7 @@ static int lc898217xc_init_controls(struct lc898217xc *lc898217xc)
+ 
+ 	v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FOCUS_ABSOLUTE,
+ 		          LC898217XC_MIN_FOCUS_POS,
+-			  LC898217XC_MAX_FOCUS_POS,
++			  lc898217xc->chip->max_pos,
+ 			  LC898217XC_FOCUS_STEPS, 0);
+ 
+ 	if (hdl->error)
+@@ -165,6 +216,10 @@ static int lc898217xc_probe(struct i2c_client *client)
+ 	if (!lc898217xc)
+ 		return -ENOMEM;
+ 
++	lc898217xc->chip = of_device_get_match_data(dev);
++	if (!lc898217xc->chip)
++		return -ENODEV;
++
+ 	lc898217xc->regmap = devm_cci_regmap_init_i2c(client, 8);
+ 	if (IS_ERR(lc898217xc->regmap))
+ 		return dev_err_probe(dev, PTR_ERR(lc898217xc->regmap),
+@@ -185,6 +240,12 @@ static int lc898217xc_probe(struct i2c_client *client)
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "failed to enable regulators\n");
+ 
++	ret = lc898217xc_chip_init(lc898217xc);
++	if (ret) {
++		dev_err_probe(dev, ret, "actuator not responding\n");
++		goto err_power_off;
++	}
++
+ 	/* Initialize controls */
+ 	ret = lc898217xc_init_controls(lc898217xc);
+ 	if (ret) {
+@@ -262,8 +323,20 @@ static void lc898217xc_remove(struct i2c_client *client)
+ 	pm_runtime_set_suspended(dev);
+ }
+ 
++static const struct lc898217xc_chip lc898217xc_chip = {
++	.dac_reg = LC898217XC_DAC_ADDR,
++	.max_pos = LC898217XC_MAX_FOCUS_POS,
++};
++
++static const struct lc898217xc_chip sa3103_chip = {
++	.dac_reg = SA3103_TARGET_ADDR,
++	.max_pos = SA3103_MAX_FOCUS_POS,
++	.init = sa3103_init,
++};
++
+ static const struct of_device_id lc898217xc_of_table[] = {
+-	{ .compatible = "onnn,lc898217xc" },
++	{ .compatible = "onnn,lc898217xc", .data = &lc898217xc_chip },
++	{ .compatible = "sa,sa3103", .data = &sa3103_chip },
+ 	{ /* sentinel */ }
+ };
+ MODULE_DEVICE_TABLE(of, lc898217xc_of_table);

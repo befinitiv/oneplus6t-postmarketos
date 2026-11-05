@@ -1,0 +1,105 @@
+From 1fdcd4807dff73b720e737c6f46d842487f92da1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 3 Nov 2026 08:57:39 +0100
+Subject: [PATCH] ipa: simple: agc: Make the exposure target tunable
+
+The AGC aims for a mean sample value in the middle of the linear,
+pre-white-balance histogram. After white balance gains and gamma this
+puts the median of the output around 75% of full scale, blowing out
+highlights and lifting shadows. It went unnoticed while the AGC rarely
+reached its target.
+
+Add an exposureTarget tuning parameter (MSV, 1-5) to lower the target per
+sensor, keeping the current value as the default.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ src/ipa/simple/algorithms/agc.cpp | 28 ++++++++++++++++++++--------
+ src/ipa/simple/algorithms/agc.h   |  4 ++++
+ 2 files changed, 24 insertions(+), 8 deletions(-)
+
+diff --git a/src/ipa/simple/algorithms/agc.cpp b/src/ipa/simple/algorithms/agc.cpp
+index 6e72190..0d030ac 100644
+--- a/src/ipa/simple/algorithms/agc.cpp
++++ b/src/ipa/simple/algorithms/agc.cpp
+@@ -27,8 +27,11 @@ namespace ipa::soft::algorithms {
+ static constexpr unsigned int kExposureBinsCount = 5;
+ 
+ /*
+- * The exposure is optimal when the mean sample value of the histogram is
+- * in the middle of the range.
++ * By default, the exposure is optimal when the mean sample value of the
++ * histogram is in the middle of the range. The histogram is linear and
++ * computed before white balance and gamma, so this is quite bright for most
++ * sensors; the target can be lowered with the exposureTarget tuning
++ * parameter.
+  */
+ static constexpr float kExposureOptimal = kExposureBinsCount / 2.0;
+ 
+@@ -64,25 +67,34 @@ static constexpr float kExpMinFactor = 0.25;
+ static constexpr float kExpMaxFactor = 4.0;
+ 
+ Agc::Agc()
++	: exposureTarget_(kExposureOptimal)
+ {
+ }
+ 
++/**
++ * \copydoc libcamera::ipa::Algorithm::init
++ */
++int Agc::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningData)
++{
++	exposureTarget_ = std::clamp(
++		tuningData["exposureTarget"].get<double>(kExposureOptimal),
++		static_cast<double>(1.0 + kExposureSatisfactory),
++		static_cast<double>(kExposureBinsCount - kExposureSatisfactory));
++	LOG(IPASoftExposure, Debug) << "Exposure target (MSV) " << exposureTarget_;
++	return 0;
++}
++
+ void Agc::updateExposure(IPAContext &context, IPAFrameContext &frameContext, double exposureMSV)
+ {
+ 	int32_t &exposure = frameContext.sensor.exposure;
+ 	double &again = frameContext.sensor.gain;
+ 	int32_t &vblank = frameContext.sensor.vblank;
+ 
+-	double error = kExposureOptimal - exposureMSV;
++	double error = exposureTarget_ - exposureMSV;
+ 
+ 	if (std::abs(error) <= kExposureSatisfactory)
+ 		return;
+ 
+-	/*
+-	 * Compute a proportional correction factor. The sign of the error
+-	 * determines the direction: positive error means too dark (increase),
+-	 * negative means too bright (decrease).
+-	 */
+ 	/*
+ 	 * Compute a multiplicative correction that grows exponentially with
+ 	 * the MSV error, so that large errors are corrected in a few steps
+diff --git a/src/ipa/simple/algorithms/agc.h b/src/ipa/simple/algorithms/agc.h
+index 112d9f5..8d3d2f6 100644
+--- a/src/ipa/simple/algorithms/agc.h
++++ b/src/ipa/simple/algorithms/agc.h
+@@ -19,6 +19,8 @@ public:
+ 	Agc();
+ 	~Agc() = default;
+ 
++	int init(IPAContext &context, const ValueNode &tuningData) override;
++
+ 	void process(IPAContext &context, const uint32_t frame,
+ 		     IPAFrameContext &frameContext,
+ 		     const SwIspStats *stats,
+@@ -26,6 +28,8 @@ public:
+ 
+ private:
+ 	void updateExposure(IPAContext &context, IPAFrameContext &frameContext, double exposureMSV);
++
++	double exposureTarget_;
+ };
+ 
+ } /* namespace ipa::soft::algorithms */
+-- 
+2.56.0
+

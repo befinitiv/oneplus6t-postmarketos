@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 5 Nov 2026 10:21:48 +0100
+Subject: [PATCH] media: qcom: camss: csid-gen2: Route sensor streams to RDI1
+ and up
+
+CSID gen2 makes RDI n receive virtual channel n with the data type of its
+pad format. Sensors that send extra data on the image's virtual channel
+with another data type, such as the IMX519's phase detection results
+(VC 0, DT 0x36), can then not be captured.
+
+If the sensor has a CSI-2 frame descriptor with an entry for stream n > 0,
+take that entry's virtual channel and data type for RDI n. RDI0 and
+sensors without frame descriptors are unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ .../platform/qcom/camss/camss-csid-gen2.c     | 45 ++++++++++++++++++-
+ 1 file changed, 43 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/camss/camss-csid-gen2.c b/drivers/media/platform/qcom/camss/camss-csid-gen2.c
+index 033036a..b1508b4 100644
+--- a/drivers/media/platform/qcom/camss/camss-csid-gen2.c
++++ b/drivers/media/platform/qcom/camss/camss-csid-gen2.c
+@@ -254,6 +254,41 @@ static void __csid_configure_testgen(struct csid_device *csid, u8 enable, u8 vc)
+ 	writel_relaxed(val, csid->base + CSID_TPG_CTRL);
+ }
+ 
++/*
++ * Look up the virtual channel and data type of stream @rdi in the frame
++ * descriptor of the sensor feeding @csid. RDI0 keeps receiving the image;
++ * sensors may describe further streams such as phase detection data, which
++ * then go to RDI1 and up.
++ */
++static bool csid_gen2_sensor_stream(struct csid_device *csid, u8 rdi,
++				    u8 *vc, u8 *dt)
++{
++	struct v4l2_mbus_frame_desc fd = { };
++	struct v4l2_subdev *sensor;
++	struct media_pad *pad;
++	unsigned int i;
++
++	pad = camss_find_sensor_pad(&csid->subdev.entity);
++	if (!pad)
++		return false;
++
++	sensor = media_entity_to_v4l2_subdev(pad->entity);
++	if (v4l2_subdev_call(sensor, pad, get_frame_desc, pad->index, &fd) ||
++	    fd.type != V4L2_MBUS_FRAME_DESC_TYPE_CSI2)
++		return false;
++
++	for (i = 0; i < fd.num_entries; i++) {
++		if (fd.entry[i].stream != rdi)
++			continue;
++
++		*vc = fd.entry[i].bus.csi2.vc;
++		*dt = fd.entry[i].bus.csi2.dt;
++		return true;
++	}
++
++	return false;
++}
++
+ static void __csid_configure_rdi_stream(struct csid_device *csid, u8 enable, u8 vc)
+ {
+ 	/* Source pads matching RDI channels on hardware. Pad 1 -> RDI0, Pad 2 -> RDI1, etc. */
+@@ -276,14 +311,20 @@ static void __csid_configure_rdi_stream(struct csid_device *csid, u8 enable, u8
+ 	 * CID   : VC 3:0 << 2 | DT_ID 1:0
+ 	 */
+ 	u8 dt_id = vc & 0x03;
++	u8 hw_vc = vc;
++	u8 hw_dt = format->data_type;
++
++	if (vc > 0 && csid_gen2_sensor_stream(csid, vc, &hw_vc, &hw_dt))
++		dev_dbg(csid->camss->dev, "csid%u: RDI%u receives VC %u DT 0x%02x\n",
++			csid->id, vc, hw_vc, hw_dt);
+ 
+ 	val = 1 << RDI_CFG0_BYTE_CNTR_EN;
+ 	val |= 1 << RDI_CFG0_FORMAT_MEASURE_EN;
+ 	val |= 1 << RDI_CFG0_TIMESTAMP_EN;
+ 	/* note: for non-RDI path, this should be format->decode_format */
+ 	val |= DECODE_FORMAT_PAYLOAD_ONLY << RDI_CFG0_DECODE_FORMAT;
+-	val |= format->data_type << RDI_CFG0_DATA_TYPE;
+-	val |= vc << RDI_CFG0_VIRTUAL_CHANNEL;
++	val |= hw_dt << RDI_CFG0_DATA_TYPE;
++	val |= hw_vc << RDI_CFG0_VIRTUAL_CHANNEL;
+ 	val |= dt_id << RDI_CFG0_DT_ID;
+ 	writel_relaxed(val, csid->base + CSID_RDI_CFG0(vc));
+ 

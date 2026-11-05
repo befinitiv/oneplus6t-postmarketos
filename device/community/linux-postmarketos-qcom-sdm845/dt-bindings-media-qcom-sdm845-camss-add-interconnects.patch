@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 5 Nov 2026 10:21:48 +0100
+Subject: [PATCH] dt-bindings: media: qcom,sdm845-camss: Add interconnects
+
+The camera needs memory bandwidth votes on its configuration path and its
+two real time paths to memory, as on later SoCs. Describe them. They are
+optional, for compatibility with existing device trees.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ .../devicetree/bindings/media/qcom,sdm845-camss.yaml     | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/media/qcom,sdm845-camss.yaml b/Documentation/devicetree/bindings/media/qcom,sdm845-camss.yaml
+index be09cf3..8e1cebc 100644
+--- a/Documentation/devicetree/bindings/media/qcom,sdm845-camss.yaml
++++ b/Documentation/devicetree/bindings/media/qcom,sdm845-camss.yaml
+@@ -76,6 +76,15 @@ properties:
+       - const: vfe1
+       - const: vfe_lite
+ 
++  interconnects:
++    maxItems: 3
++
++  interconnect-names:
++    items:
++      - const: cam_ahb
++      - const: cam_hf_0_mnoc
++      - const: cam_hf_1_mnoc
++
+   iommus:
+     maxItems: 4
+ 

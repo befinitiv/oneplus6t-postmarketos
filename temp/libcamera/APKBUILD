@@ -1,0 +1,228 @@
+# Forked from Alpine for temporary downstream patches
+maintainer="Robert Mader <robert.mader@collabora.com>"
+pkgname=libcamera
+_pkgver=0.7.2
+pkgver=9999$_pkgver
+pkgrel=16
+pkgdesc="Linux camera framework"
+url="https://libcamera.org/"
+arch="all"
+license="LGPL-2.1-or-later AND GPL-2.0-or-later"
+# upstream calls 'date' with a non-POSIX option so we pull in coreutils
+makedepends="
+	coreutils
+	doxygen
+	eudev-dev
+	glib-dev
+	gnutls-dev
+	graphviz
+	gst-plugins-base-dev
+	gtest-dev
+	libevent-dev
+	libpisp-dev
+	libunwind-dev
+	libyuv-dev
+	linux-headers
+	meson
+	py3-jinja2
+	py3-ply
+	py3-pybind11-dev
+	py3-sphinx
+	py3-sphinxcontrib-doxylink
+	py3-yaml
+	python3-dev
+	qt6-qtbase-dev
+	qt6-qttools-dev
+	yaml-dev
+	"
+subpackages="
+	$pkgname-dbg
+	$pkgname-dev
+	qcam
+	$pkgname-gstreamer
+	$pkgname-v4l2
+	$pkgname-tools
+	py3-$pkgname-pyc:pyc
+	py3-$pkgname:py3
+	"
+_tuning_files="
+	hi846.yaml
+	imx355.yaml
+	imx363.yaml
+	imx371.yaml
+	imx376.yaml
+	imx519.yaml
+	imx800.yaml
+	imx858.yaml
+	s5k3l6xx.yaml
+	s5kjn1.yaml
+	"
+source="https://gitlab.freedesktop.org/camera/libcamera/-/archive/v$_pkgver/libcamera-v$_pkgver.tar.gz
+	0001-software_isp-debayer_egl-Re-add-log-for-failing-DMAB.patch
+	0002-libcamera-camera_sensor-Add-Sony-IMX355-sensor-prope.patch
+	0003-libcamera-software_isp-debayer_egl-Use-untransposed-.patch
+	0004-debayer-Further-demote-Unsupported-input-format-log.patch
+	0005-ipa-simple-Derive-AGC-minimum-gain-step-from-sensor-.patch
+	0006-libcamera-Add-quad-Bayer-CFA-layout-support.patch
+	0007-libcamera-software_isp-add-contrast-detect-autofocus.patch
+	0008-ipa-simple-awb-ignore-saturated-samples.patch
+	0009-libipa-camera_sensor_helper-add-imx519.patch
+	0010-ipa-simple-agc-faster-and-frame-length-control.patch
+	0011-ipa-simple-agc-make-the-exposure-target-tunable.patch
+	0012-ipa-simple-adjust-default-contrast-and-saturation-from-tuning.patch
+	0013-software_isp-apply-the-contrast-curve-after-gamma.patch
+	0014-ipa-simple-agc-narrow-the-exposure-dead-band.patch
+	0015-software_isp-debayer_egl-gather-statistics-over-the-output-area.patch
+	0016-software_isp-add-grid-based-local-tone-mapping.patch
+	0017-software_isp-shaders-use-all-10-bits-of-raw10p-pixels.patch
+	0018-libipa-camera_sensor_helper-add-imx376.patch
+	0019-libipa-camera_sensor_helper-add-imx371.patch
+	0020-pipeline-simple-Capture-sensor-phase-detection-data.patch
+	0021-ipa-simple-af-Use-the-sensor-phase-detection-data.patch
+	qcam.desktop
+	$_tuning_files
+	"
+builddir="$srcdir/$pkgname-v$_pkgver"
+# gstreamer tests fail
+# manual strip because ipa .sign files depend on the file contents- have to re-sign after strip
+options="!strip !check"
+
+case "$CARCH" in
+arm*|aarch64)
+	subpackages="$subpackages $pkgname-raspberrypi"
+	;;
+esac
+
+case "$CARCH" in
+ppc64le|s390x|riscv64|loongarch64)
+	# doesn't install any ipa
+	;;
+*)
+	depends="$pkgname-ipa=$pkgver-r$pkgrel"
+	subpackages="$subpackages $pkgname-ipa"
+	;;
+esac
+
+build() {
+	abuild-meson \
+		-Dpipelines=auto,virtual \
+		-Dv4l2=true \
+		-Dwerror=false \
+		-Ddocumentation=disabled \
+		. output
+	meson compile -C output
+}
+
+check() {
+	meson test -C output --print-errorlogs
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+	install -Dm644 -t "$pkgdir"/usr/share/applications "$srcdir"/qcam.desktop
+
+	# manual strip first..
+	scanelf --recursive \
+		--nobanner \
+		--etype "ET_DYN,ET_EXEC" \
+		--format "%F" \
+		"$pkgdir" \
+		| while read -r file; do
+			strip "$file"
+	done
+}
+
+ipa() {
+	depends=""
+	amove usr/lib/libcamera
+	amove usr/share/libcamera/ipa
+
+	for _tuning_file in $_tuning_files; do
+		install -Dm644 -t "$subpkgdir"/usr/share/libcamera/ipa/simple \
+			"$srcdir"/"$_tuning_file"
+	done
+
+	# then sign ipa's
+	local ipa
+	for ipa in "$subpkgdir"/usr/lib/libcamera/ipa/ipa*.so; do
+		msg "signing $ipa"
+		"$builddir"/src/ipa/ipa-sign.sh \
+			"$(find "$builddir"/output -type f -iname "*ipa-priv-key.pem")" \
+			"$ipa" \
+			"$ipa".sign
+	done
+}
+
+qcam() {
+	depends=""
+	amove usr/bin/qcam
+
+	amove usr/share/applications/qcam.desktop
+}
+
+gstreamer() {
+	depends=""
+	amove usr/lib/gstreamer-1.0
+}
+
+v4l2() {
+	depends=""
+	amove usr/libexec/libcamera/v4l2-compat.so
+}
+
+raspberrypi() {
+	depends=""
+	amove usr/share/libcamera/ipa/rpi
+	amove usr/libexec/libcamera/raspberrypi_ipa_proxy
+	amove usr/share/libcamera/pipeline/rpi/vc4
+}
+
+tools() {
+	depends=""
+	amove usr/bin/cam
+	amove usr/bin/lc-compliance
+}
+
+py3() {
+	pkgdesc="$pkgname (python bindings)"
+	depends="python3"
+
+	amove usr/lib/python*
+}
+
+
+sha512sums="
+b317cdc96f61682ee0bf26dfb7c4d6441db9a9c5b93ab53528121a8cd44862b3d59cbaa3881bb0837e3e381564c184c7b742124aef4267eea754c6083de353c1  libcamera-v0.7.2.tar.gz
+53e6627a4d1bdb9af7c76add1bcad784e7f620e0b0667ccce202a9ee1417bb3701df5e2ace43086eb69ae3b816be0e0833ed5d5a6d1bf0ff1d801a052ac8bcc8  0001-software_isp-debayer_egl-Re-add-log-for-failing-DMAB.patch
+512565fcf40617b3c199e0bdea66de8377e77dbd5873c52338c4ca2978a87ba22ec2b675b1f943f77ce2dcbd373f1b3c68f8668ce20d7d54bc2b8c6b0c2a8824  0002-libcamera-camera_sensor-Add-Sony-IMX355-sensor-prope.patch
+80189ce5f542647e163b499f040e4b92fa1cce5717d72bed3034490214220ac92a9ce14af496f478aa765bcfc227a90600a87f177c9ca9bb64ed1ae91eb52443  0003-libcamera-software_isp-debayer_egl-Use-untransposed-.patch
+915dcc65861cb27485636647586155f3dc9ace914b4df51e1889c05e15a82a87a35ef06c44a3f09153d29fc834bc10aa60394c594233fe72a52b6fa0a8605c9a  0004-debayer-Further-demote-Unsupported-input-format-log.patch
+50fd6a28353534e143418207ee07d462f017078091c2909ca2d495840facf7849dfebb061a7ed29a62f57dbf4e506aa9ec085b0c05ccd054d19c31a987b7e37d  0005-ipa-simple-Derive-AGC-minimum-gain-step-from-sensor-.patch
+47277fedc943ad45391ba150f1c4ae70b7bd041fb162239996fe5430429c50fe27a1c5915c9de90cb714ec578c68c4ba5e4c25a3431e35e721fdd232368b703f  0006-libcamera-Add-quad-Bayer-CFA-layout-support.patch
+69f6913c3bcbf1c65e582c74b1b044689a1a240cce2379fa1e8e9a15d2205eba479c4d79c20ae46c138da1556e190c3cd1454a3a834e3f52be08771adf54f239  0007-libcamera-software_isp-add-contrast-detect-autofocus.patch
+72026dd3c4fd1c6421e8db4377246fde8551ba0b12dfdaf6abfcd9dc833ee4a3051918a816dc07690637e938de8aef9525d03b78b9a067cbca445fd3c3bb7849  0008-ipa-simple-awb-ignore-saturated-samples.patch
+00f6f1d3d4c6cccd47aecf7d88151fe5d505af8cc07278dce1383baafbdec7bdc2966e3567940a3328b014c3e9a1fd0333eddd78668885f63d82a835d0eedeff  0009-libipa-camera_sensor_helper-add-imx519.patch
+6a7ac22799f3f0c37eb005ea0b3b256b7b3186744f098344e0a0a9f1b3abe8e0e053468376eafef3958fb9e1d3699fd0e433ced169aa678f01fda739e63ec785  0010-ipa-simple-agc-faster-and-frame-length-control.patch
+1bedd2c7b5ffaa9eef25f4d814f3dd2fc33e73f4f24299e15cf9f2d1aea4c3e48a8335f0994372714a508644d4c71c6fcb2d33016d7979ac60571d9cc4a5b9c8  0011-ipa-simple-agc-make-the-exposure-target-tunable.patch
+71b7aea7456f73fa3461678777f0d6ecee0e39efdf5b4eb9cc2162875f0033cfd863ccbe456a32ee6184cd4c4ae4fa9c42c3c9c97d03f9d5fea420d0817d00dd  0012-ipa-simple-adjust-default-contrast-and-saturation-from-tuning.patch
+4936d241668e9a1a18b010cc98dcf45a1bb54496cb777370ad1111700e4c80f0a3ce203c61bfeba1d1bd8b4a04e0b3f612611f8d26061d0fca0a805bcdfb1539  0013-software_isp-apply-the-contrast-curve-after-gamma.patch
+6e0bec204d99dc1bac8e64b38059b79fbe452d9383577fa0f8a6b95432e413f6b2db686c93fbdc020ade9cc37825a0b51fe2861621c29848ad46e24ad5ff8693  0014-ipa-simple-agc-narrow-the-exposure-dead-band.patch
+5107d5c8d8ed9dcddef011d535a9fe6a348316a948cac9f3888f4904b2f68dfd6fd958f5de09cbb7e914f871fe38569619e653db8d5080ee0cbbe6f0a4fdba8c  0015-software_isp-debayer_egl-gather-statistics-over-the-output-area.patch
+f1c31b957e73b23a19aba30764e43970934f3bf52001d7a7e1463f0fea37e48cbf39b299c6f3b65f78a1372af60b71b5c2dd90001cbd091b1e4e19e0ceb0273a  0016-software_isp-add-grid-based-local-tone-mapping.patch
+c57914a2c566f448a2272f12a74fc83244c43fc12827870e237d2ffd7ace03dd83aec41902969aa00db6259c0822c01ec6f3ec494a92e7b0fbd13e225531fdee  0017-software_isp-shaders-use-all-10-bits-of-raw10p-pixels.patch
+b34f3cad11f34cb09b305279679e534369c731b2a2e6e4661856993339b520338bea3748e507f801a020162227500fe1c84d7c0d3cb8726499ee0c03efbaf9c5  0018-libipa-camera_sensor_helper-add-imx376.patch
+44982df227202b1792ce76a9f88cb169d0cd9ac7f60d12506cfc2ef5e8adfbfbd6052e75b58eaebf84bc18b5219d2d6c2840cd8c3aea9cef050b89ae93d78856  0019-libipa-camera_sensor_helper-add-imx371.patch
+5ad52292e13e52319ff0280e365cd9394f59ec326f36de6e3fc6faeeab8f720f6e8c9637dba5df5be7b2a4a618db73d7b9ca6d26fcb52989f1a2794da6adbe3b  0020-pipeline-simple-Capture-sensor-phase-detection-data.patch
+79b6cf8086602b879f0208954afd094cb019093173a8369e06141dab5b934eedb3e4dc22f2fab718ac6741bc5d5c06a6c508b658638cf0f8e37b3d8627da7b4c  0021-ipa-simple-af-Use-the-sensor-phase-detection-data.patch
+22167a4eceb6d1b40b0b7c45fdf116c71684f5340de7f767535cb8e160ad9d2ae0f00cb3d461f73a344520a48a4641cf46226841d78bee06bfbfd2a91337f754  qcam.desktop
+2ee566653b17d565d2c0de67cbe6ebad25df5aac6051cad78e6bae52016fa2ca0247e964d735ac776b3e0bd447ead9c4fcb26cd7629228cdba3ceb91b46f378f  hi846.yaml
+4942edd551dcf51630246f71e600c17760d3574d5d45e5530d6cfeefe2c9ab1a812fbe220f8e89d92e19a499c592b2507c801ca4eb74cd15fcecb60bff5c650b  imx355.yaml
+285c6d0d712df341c0117c3762ddc139f53f44e6be36c3388d1a62696429175e2916f392163131e21f410c3676f02f5d125f375171f45f8d82ad278aa5076c62  imx363.yaml
+06b238097780c7c17c9fd53b3640a0853c16eeb39195b0c67c372271322b445898ecc47dabd0670ddee5000c06ccedf0ddfbec9d24a5fa7de12c1339afe22b32  imx371.yaml
+bece1b42da57a2e2f6ee4034361ea6648f13eab6ecd0fc51eded4e3f54b9b607a823d506e9963dc07a521e3bc28e01828be19eb26a61383019d9a62dff861e04  imx376.yaml
+0f8e8a99a475fd20dc36f263f80e7ddf0234e564167cdd6aa5cc29001e0949efd3f9ec3e4d52ab9b690748a1b0f628db905043eb9e59b9285ea143207888e808  imx519.yaml
+55dab9dcb9b1982143b9d63e4e51138c5bffd7c8f4a8e4e122750b3ad9d475446956bc297d9f564819ade4be75a575d06633a064e14f8ba3ef77986783c5f067  imx800.yaml
+55dab9dcb9b1982143b9d63e4e51138c5bffd7c8f4a8e4e122750b3ad9d475446956bc297d9f564819ade4be75a575d06633a064e14f8ba3ef77986783c5f067  imx858.yaml
+2ee566653b17d565d2c0de67cbe6ebad25df5aac6051cad78e6bae52016fa2ca0247e964d735ac776b3e0bd447ead9c4fcb26cd7629228cdba3ceb91b46f378f  s5k3l6xx.yaml
+d59020e62520ee622282c85ce7bcdfe453c99becf48cc1005c5f8a4bb8b2511b19c89f38fb3c994e7c6a79d1f84e2ed5f5a09b4c5bdc1dc4a44b071dbccf0d44  s5kjn1.yaml
+"

@@ -1,0 +1,61 @@
+From 212f4beb746464c2ab910cbf8eb863a0cc48dbec Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 3 Nov 2026 10:26:49 +0100
+Subject: [PATCH] software_isp: shaders: Use all 10 bits of RAW10P pixels
+
+The packed Bayer shader only samples the MS byte of each pixel and drops
+the two LS bits stored in the fifth byte of each group of four pixels.
+The resulting 8-bit precision shows up as colour banding in shadows and
+smooth gradients once they are brightened by white balance gains or
+local tone mapping.
+
+Fetch the LS bits too for RAW10P (outside of quad Bayer mode).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ src/libcamera/shaders/bayer_1x_packed.frag | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/src/libcamera/shaders/bayer_1x_packed.frag b/src/libcamera/shaders/bayer_1x_packed.frag
+index c5e8c14..e6501a3 100644
+--- a/src/libcamera/shaders/bayer_1x_packed.frag
++++ b/src/libcamera/shaders/bayer_1x_packed.frag
+@@ -112,6 +112,24 @@ float quad_fetch(vec2 pixel)
+ }
+ #endif
+ 
++#if defined(RAW10P) && !defined(QUAD_BAYER)
++/*
++ * Fetch a full 10-bit RAW10P value given the normalised coordinates of its
++ * MS byte: the fifth byte of each group of four pixels holds their two LS
++ * bits, pixel 0 in bits 1:0. Using only the MS bytes posterizes shadows
++ * once they are brightened by gains or tone mapping.
++ */
++float fetch10(float bx, float by)
++{
++	float b = floor(bx / tex_step.x + 0.5);
++	float idx = mod(b, 5.0);
++	float ms = texture2D(tex_y, vec2(bx, by)).r;
++	float ls = texture2D(tex_y, vec2((b - idx + 4.0) * tex_step.x, by)).r;
++	float bits = mod(floor(ls * 255.0 / exp2(idx * 2.0) + 0.001), 4.0);
++	return (ms * 1020.0 + bits) / 1023.0;
++}
++#endif
++
+ float apply_contrast(float value)
+ {
+ 	// Apply simple S-curve
+@@ -254,6 +272,9 @@ void main(void)
+ #if defined (QUAD_BAYER)
+ 	#define fetch(x, y) quad_fetch(vec2(x, y))
+ 	float C = quad_fetch(center_pixel);
++#elif defined (RAW10P)
++	#define fetch(x, y) fetch10(x, y)
++	float C = fetch10(center_bytes.x, center_bytes.y);
+ #else
+ 	#define fetch(x, y) texture2D(tex_y, vec2(x, y)).r
+ 	float C = texture2D(tex_y, center_bytes).r;
+-- 
+2.56.0
+

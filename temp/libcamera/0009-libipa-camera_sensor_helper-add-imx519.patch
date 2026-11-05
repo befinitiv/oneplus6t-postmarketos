@@ -1,0 +1,41 @@
+From ba115ab62c56d2e3ee083f5ea4f4faeacaae78c5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 2 Nov 2026 14:46:00 +0100
+Subject: [PATCH] libipa: camera_sensor_helper: Add IMX519 helper
+
+The IMX519 uses the usual Sony analogue gain model, gain = 1024 /
+(1024 - code), with codes 0-960 for 1x-16x, and a black level of 64 at
+10 bits. Without a helper the soft IPA treats gain codes as linear gain.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ src/ipa/libipa/camera_sensor_helper.cpp | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index bb95700..daec60d 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -654,6 +654,18 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("imx477", CameraSensorHelperImx477)
+ 
++class CameraSensorHelperImx519 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx519()
++	{
++		/* 64 at 10 bits; analogue gain code 0-960 for 1x-16x. */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 0, 1024, -1, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx519", CameraSensorHelperImx519)
++
+ class CameraSensorHelperImx678 : public CameraSensorHelper
+ {
+ public:
+-- 
+2.56.0
+

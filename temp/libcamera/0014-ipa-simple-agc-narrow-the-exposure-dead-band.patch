@@ -1,0 +1,32 @@
+From 0fbbe99e83018f5106a0c259a064beb83c0a493c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 3 Nov 2026 09:58:09 +0100
+Subject: [PATCH] ipa: simple: agc: Narrow the exposure dead band
+
+With the exponential correction the step size shrinks with the error, so
+the AGC no longer needs a wide dead band to avoid oscillating. A band of
++/-0.2 MSV lets the exposure settle up to ~10% short of the target; use
++/-0.1.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ src/ipa/simple/algorithms/agc.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/ipa/simple/algorithms/agc.cpp b/src/ipa/simple/algorithms/agc.cpp
+index 0d030ac..5a364c8 100644
+--- a/src/ipa/simple/algorithms/agc.cpp
++++ b/src/ipa/simple/algorithms/agc.cpp
+@@ -40,7 +40,7 @@ static constexpr float kExposureOptimal = kExposureBinsCount / 2.0;
+  * It is small enough to have the exposure close to the optimal, and is big
+  * enough to prevent the exposure from wobbling around the optimal value.
+  */
+-static constexpr float kExposureSatisfactory = 0.2;
++static constexpr float kExposureSatisfactory = 0.1;
+ 
+ /*
+  * Log-domain gain for exposure/gain adjustment. Maps the MSV error to a
+-- 
+2.56.0
+

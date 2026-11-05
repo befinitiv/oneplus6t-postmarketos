@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 5 Nov 2026 10:21:48 +0100
+Subject: [PATCH] media: i2c: imx371, imx376: Allow analogue gain up to 16x
+
+The drivers stop at gain code 480, about 1.9x. Measured from raw captures
+on a OnePlus 6T, both sensors follow gain = 1024 / (1024 - code) up to code
+960, about 16x, so raise the limit there. It leaves low light scenes less
+dark without changing anything at lower gains.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ drivers/media/i2c/imx371.c | 2 +-
+ drivers/media/i2c/imx376.c | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/i2c/imx371.c b/drivers/media/i2c/imx371.c
+index c2a6ce2..509af1a 100644
+--- a/drivers/media/i2c/imx371.c
++++ b/drivers/media/i2c/imx371.c
+@@ -42,7 +42,7 @@
+ /* Analog gain control */
+ #define IMX371_REG_ANALOG_GAIN		CCI_REG16(0x0204)
+ #define IMX371_ANA_GAIN_MIN		0
+-#define IMX371_ANA_GAIN_MAX		480
++#define IMX371_ANA_GAIN_MAX		960
+ #define IMX371_ANA_GAIN_STEP		1
+ #define IMX371_ANA_GAIN_DEFAULT		0x0
+ 
+diff --git a/drivers/media/i2c/imx376.c b/drivers/media/i2c/imx376.c
+index 21d5398..6563335 100644
+--- a/drivers/media/i2c/imx376.c
++++ b/drivers/media/i2c/imx376.c
+@@ -42,7 +42,7 @@
+ /* Analog gain control */
+ #define IMX376_REG_ANALOG_GAIN		CCI_REG16(0x0204)
+ #define IMX376_ANA_GAIN_MIN		0
+-#define IMX376_ANA_GAIN_MAX		480
++#define IMX376_ANA_GAIN_MAX		960
+ #define IMX376_ANA_GAIN_STEP		1
+ #define IMX376_ANA_GAIN_DEFAULT		0x0
+ 

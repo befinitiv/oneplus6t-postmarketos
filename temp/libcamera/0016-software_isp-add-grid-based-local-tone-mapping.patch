@@ -1,0 +1,595 @@
+From dc0c3f0ccf5e7a2af33de43ba413e2ad7ef75347 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 3 Nov 2026 10:18:39 +0100
+Subject: [PATCH] software_isp: Add grid based local tone mapping
+
+Without local tone mapping the AGC has to choose between blown out
+highlights and dark shadows in high contrast scenes, e.g. indoors with a
+window in view.
+
+- SwStatsCpu accumulates the mean luminance of a 16x12 grid of tiles over
+  the statistics window.
+- A new Ltm IPA algorithm turns it into a gain map: tiles darker than a
+  target level get up to maxGain EV, by a fraction (strength) of their
+  log distance to the target, smoothed spatially (3x3) and temporally.
+- The GPU debayer uploads the map as a 16x12 texture, indexed by input
+  pixel position, so bilinear filtering interpolates between tile
+  centres. The shader applies the gain in linear space as
+  y * g / (1 + (g - 1) * y), which rolls off to unity at full scale: dark
+  regions are lifted while highlights are left alone and nothing new
+  clips.
+
+Combined with a lower exposure target, this keeps highlights while dark
+regions stay visible. The CPU debayer does not apply the map yet. The
+algorithm is only active when listed in the tuning file.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ .../internal/software_isp/debayer_params.h    |  12 ++
+ .../internal/software_isp/swisp_stats.h       |  17 +++
+ .../internal/software_isp/swstats_cpu.h       |  13 ++
+ src/ipa/simple/algorithms/ltm.cpp             | 142 ++++++++++++++++++
+ src/ipa/simple/algorithms/ltm.h               |  55 +++++++
+ src/ipa/simple/algorithms/meson.build         |   1 +
+ src/libcamera/shaders/bayer_1x_packed.frag    |  24 +++
+ src/libcamera/shaders/bayer_unpacked.frag     |  25 +++
+ src/libcamera/software_isp/debayer_egl.cpp    |  29 ++++
+ src/libcamera/software_isp/debayer_egl.h      |   6 +
+ src/libcamera/software_isp/swstats_cpu.cpp    |  25 ++-
+ 11 files changed, 348 insertions(+), 1 deletion(-)
+ create mode 100644 src/ipa/simple/algorithms/ltm.cpp
+ create mode 100644 src/ipa/simple/algorithms/ltm.h
+
+diff --git a/include/libcamera/internal/software_isp/debayer_params.h b/include/libcamera/internal/software_isp/debayer_params.h
+index 6772b43..b88736e 100644
+--- a/include/libcamera/internal/software_isp/debayer_params.h
++++ b/include/libcamera/internal/software_isp/debayer_params.h
+@@ -10,6 +10,7 @@
+ 
+ #pragma once
+ 
++#include <array>
+ #include <stdint.h>
+ 
+ #include "libcamera/internal/matrix.h"
+@@ -25,6 +26,17 @@ struct DebayerParams {
+ 	float gamma = 1.0;
+ 	float contrastExp = 1.0;
+ 	RGB<float> gains = RGB<float>({ 1.0, 1.0, 1.0 });
++
++	/* Local tone mapping grid size, matches the statistics grid */
++	static constexpr unsigned int kLtmCols = 16;
++	static constexpr unsigned int kLtmRows = 12;
++	/* Largest local gain that can be encoded, in EV */
++	static constexpr float kLtmMaxEv = 3.0f;
++	/*
++	 * Local gains, log2(gain) / kLtmMaxEv scaled to 0-255, in raster
++	 * order. All zero (unity gain) disables local tone mapping.
++	 */
++	std::array<uint8_t, kLtmCols * kLtmRows> ltmGains = {};
+ };
+ 
+ } /* namespace libcamera */
+diff --git a/include/libcamera/internal/software_isp/swisp_stats.h b/include/libcamera/internal/software_isp/swisp_stats.h
+index 608ceb2..093a42c 100644
+--- a/include/libcamera/internal/software_isp/swisp_stats.h
++++ b/include/libcamera/internal/software_isp/swisp_stats.h
+@@ -65,6 +65,23 @@ struct SwIspStats {
+ 	 * \brief Number of samples contributing to awbSum_
+ 	 */
+ 	uint32_t awbCount;
++	/**
++	 * \brief Number of columns of the local tone mapping statistics grid
++	 */
++	static constexpr unsigned int kLtmCols = 16;
++	/**
++	 * \brief Number of rows of the local tone mapping statistics grid
++	 */
++	static constexpr unsigned int kLtmRows = 12;
++	/**
++	 * \brief Sums of the luminance samples (8-bit scaled, times 256) of
++	 * each grid tile, in raster order over the statistics window
++	 */
++	std::array<uint32_t, kLtmCols * kLtmRows> tileSum;
++	/**
++	 * \brief Number of samples contributing to each entry of tileSum
++	 */
++	std::array<uint32_t, kLtmCols * kLtmRows> tileCount;
+ };
+ 
+ } /* namespace libcamera */
+diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
+index 3ef2e2b..e30b523 100644
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -68,6 +68,7 @@ public:
+ 			return;
+ 
+ 		focusLine_ = y >= focusYStart_ && y < focusYEnd_;
++		tileBase_ = tileRowBase(y);
+ 		(this->*stats0_)(src, stats_[statsBufferIndex]);
+ 	}
+ 
+@@ -81,6 +82,7 @@ public:
+ 			return;
+ 
+ 		focusLine_ = y >= focusYStart_ && y < focusYEnd_;
++		tileBase_ = tileRowBase(y);
+ 		(this->*stats2_)(src, stats_[statsBufferIndex]);
+ 	}
+ 
+@@ -122,6 +124,17 @@ private:
+ 	unsigned int focusSampleStart_ = 0;
+ 	unsigned int focusSampleEnd_ = 0;
+ 
++	/* Local tone mapping grid: first tile of the current line's row */
++	unsigned int tileRowBase(unsigned int y) const
++	{
++		const unsigned int row = (y - window_.y) * SwIspStats::kLtmRows /
++					 std::max(window_.height, 1u);
++		return std::min(row, SwIspStats::kLtmRows - 1) * SwIspStats::kLtmCols;
++	}
++	unsigned int tileBase_ = 0;
++	/* Samples per line times kLtmCols, divided into 16.16 fixed point */
++	uint32_t tileColMul_ = 0;
++
+ 	unsigned int ySkipMask_;
+ 
+ 	Rectangle window_;
+diff --git a/src/ipa/simple/algorithms/ltm.cpp b/src/ipa/simple/algorithms/ltm.cpp
+new file mode 100644
+index 0000000..0fcb1db
+--- /dev/null
++++ b/src/ipa/simple/algorithms/ltm.cpp
+@@ -0,0 +1,142 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Local tone mapping
++ *
++ * Lift dark image regions by a smooth, spatially varying gain computed from
++ * the mean luminance of a grid of tiles. The debayering shader interpolates
++ * the gains between tile centres and rolls them off towards full scale, so
++ * that bright regions are left untouched and nothing is pushed into
++ * clipping. Combined with a lower global exposure, this keeps highlights
++ * while shadows and dark backgrounds stay visible.
++ *
++ * Only the GPU debayering path applies the gains.
++ */
++
++#include "ltm.h"
++
++#include <algorithm>
++#include <cmath>
++
++#include <libcamera/base/log.h>
++
++namespace libcamera {
++
++namespace ipa::soft::algorithms {
++
++LOG_DEFINE_CATEGORY(IPASoftLtm)
++
++/**
++ * \copydoc libcamera::ipa::Algorithm::init
++ */
++int Ltm::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningData)
++{
++	/* Linear tile level (0-1, before white balance) to lift dark tiles to */
++	target_ = std::clamp(tuningData["target"].get<double>(0.18), 0.01, 1.0);
++	/* Fraction of the log distance to the target to correct, 0-1 */
++	strength_ = std::clamp(tuningData["strength"].get<double>(0.6), 0.0, 1.0);
++	/* Largest local gain, in EV */
++	maxEv_ = std::clamp(tuningData["maxGain"].get<double>(2.0), 0.0,
++			    static_cast<double>(DebayerParams::kLtmMaxEv));
++	/* Temporal smoothing per statistics period, 0 (none) - 0.95 */
++	smoothing_ = std::clamp(tuningData["smoothing"].get<double>(0.5), 0.0, 0.95);
++
++	LOG(IPASoftLtm, Debug)
++		<< "target " << target_ << " strength " << strength_
++		<< " max " << maxEv_ << " EV smoothing " << smoothing_;
++	return 0;
++}
++
++/**
++ * \copydoc libcamera::ipa::Algorithm::configure
++ */
++int Ltm::configure([[maybe_unused]] IPAContext &context,
++		   [[maybe_unused]] const IPAConfigInfo &configInfo)
++{
++	valid_ = false;
++	ev_.fill(0.0);
++	return 0;
++}
++
++/**
++ * \copydoc libcamera::ipa::Algorithm::prepare
++ */
++void Ltm::prepare([[maybe_unused]] IPAContext &context,
++		  [[maybe_unused]] const uint32_t frame,
++		  [[maybe_unused]] IPAFrameContext &frameContext,
++		  DebayerParams *params)
++{
++	for (unsigned int i = 0; i < ev_.size(); i++) {
++		const double v = ev_[i] / DebayerParams::kLtmMaxEv * 255.0;
++		params->ltmGains[i] = static_cast<uint8_t>(std::clamp(std::lround(v), 0L, 255L));
++	}
++}
++
++/**
++ * \copydoc libcamera::ipa::Algorithm::process
++ */
++void Ltm::process(IPAContext &context,
++		  [[maybe_unused]] const uint32_t frame,
++		  [[maybe_unused]] IPAFrameContext &frameContext,
++		  const SwIspStats *stats,
++		  [[maybe_unused]] ControlList &metadata)
++{
++	if (!stats->valid)
++		return;
++
++	/* Black level in the units of the tile sums (8-bit scaled, x256) */
++	const double black = context.activeState.blc.level;
++	const double range = std::max(255.0 - black, 1.0);
++
++	std::array<double, kCols * kRows> ev;
++	for (unsigned int i = 0; i < ev.size(); i++) {
++		if (!stats->tileCount[i]) {
++			ev[i] = 0.0;
++			continue;
++		}
++
++		const double mean = stats->tileSum[i] / 256.0 / stats->tileCount[i];
++		const double level = std::max((mean - black) / range, 1e-4);
++		ev[i] = std::clamp(strength_ * std::log2(target_ / level), 0.0, maxEv_);
++	}
++
++	/*
++	 * Smooth the gain map spatially with a 3x3 box filter: abrupt changes
++	 * between neighbouring tiles show up as halos around edges.
++	 */
++	std::array<double, kCols * kRows> smooth;
++	for (unsigned int y = 0; y < kRows; y++) {
++		for (unsigned int x = 0; x < kCols; x++) {
++			double sum = 0.0;
++			unsigned int n = 0;
++			for (int dy = -1; dy <= 1; dy++) {
++				for (int dx = -1; dx <= 1; dx++) {
++					const int xx = static_cast<int>(x) + dx;
++					const int yy = static_cast<int>(y) + dy;
++					if (xx < 0 || yy < 0 || xx >= static_cast<int>(kCols) ||
++					    yy >= static_cast<int>(kRows))
++						continue;
++					sum += ev[yy * kCols + xx];
++					n++;
++				}
++			}
++			smooth[y * kCols + x] = sum / n;
++		}
++	}
++
++	/* Temporal smoothing against flicker. */
++	const double alpha = valid_ ? smoothing_ : 0.0;
++	double total = 0.0;
++	for (unsigned int i = 0; i < ev_.size(); i++) {
++		ev_[i] = alpha * ev_[i] + (1.0 - alpha) * smooth[i];
++		total += ev_[i];
++	}
++	valid_ = true;
++
++	LOG(IPASoftLtm, Debug) << "mean local gain " << total / ev_.size() << " EV";
++}
++
++REGISTER_IPA_ALGORITHM(Ltm, "Ltm")
++
++} /* namespace ipa::soft::algorithms */
++
++} /* namespace libcamera */
+diff --git a/src/ipa/simple/algorithms/ltm.h b/src/ipa/simple/algorithms/ltm.h
+new file mode 100644
+index 0000000..4adba63
+--- /dev/null
++++ b/src/ipa/simple/algorithms/ltm.h
+@@ -0,0 +1,55 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Local tone mapping
++ */
++
++#pragma once
++
++#include <array>
++
++#include "libcamera/internal/software_isp/debayer_params.h"
++#include "libcamera/internal/software_isp/swisp_stats.h"
++
++#include "algorithm.h"
++
++namespace libcamera {
++
++namespace ipa::soft::algorithms {
++
++class Ltm : public Algorithm
++{
++public:
++	Ltm() = default;
++	~Ltm() = default;
++
++	int init(IPAContext &context, const ValueNode &tuningData) override;
++	int configure(IPAContext &context, const IPAConfigInfo &configInfo) override;
++	void prepare(IPAContext &context,
++		     const uint32_t frame,
++		     IPAFrameContext &frameContext,
++		     DebayerParams *params) override;
++	void process(IPAContext &context,
++		     const uint32_t frame,
++		     IPAFrameContext &frameContext,
++		     const SwIspStats *stats,
++		     ControlList &metadata) override;
++
++private:
++	static constexpr unsigned int kCols = SwIspStats::kLtmCols;
++	static constexpr unsigned int kRows = SwIspStats::kLtmRows;
++	static_assert(kCols == DebayerParams::kLtmCols &&
++		      kRows == DebayerParams::kLtmRows);
++
++	double target_ = 0.18;
++	double strength_ = 0.6;
++	double maxEv_ = 2.0;
++	double smoothing_ = 0.5;
++
++	bool valid_ = false;
++	/* Current local gains, as log2(gain) */
++	std::array<double, kCols * kRows> ev_ = {};
++};
++
++} /* namespace ipa::soft::algorithms */
++
++} /* namespace libcamera */
+diff --git a/src/ipa/simple/algorithms/meson.build b/src/ipa/simple/algorithms/meson.build
+index 1cd58d5..0c77fd1 100644
+--- a/src/ipa/simple/algorithms/meson.build
++++ b/src/ipa/simple/algorithms/meson.build
+@@ -7,4 +7,5 @@ soft_simple_ipa_algorithms = files([
+     'agc.cpp',
+     'blc.cpp',
+     'ccm.cpp',
++    'ltm.cpp',
+ ])
+diff --git a/src/libcamera/shaders/bayer_1x_packed.frag b/src/libcamera/shaders/bayer_1x_packed.frag
+index cab77ba..c5e8c14 100644
+--- a/src/libcamera/shaders/bayer_1x_packed.frag
++++ b/src/libcamera/shaders/bayer_1x_packed.frag
+@@ -71,6 +71,27 @@ uniform vec3 blacklevel;
+ uniform float gamma;
+ uniform float contrastExp;
+ 
++/*
++ * Local tone mapping: per-tile gain map, as log2(gain) / ltm_max_ev,
++ * bilinearly interpolated. ltm_window is the statistics window in input
++ * pixels (x, y, 1/w, 1/h), which the gain map covers.
++ */
++uniform sampler2D ltm_tex;
++uniform vec4 ltm_window;
++uniform float ltm_max_ev;
++
++vec3 apply_ltm(vec3 rgb, vec2 pixel)
++{
++	vec2 uv = (pixel - ltm_window.xy) * ltm_window.zw;
++	float g = exp2(texture2D(ltm_tex, uv).r * ltm_max_ev);
++	float y = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
++	/*
++	 * y * g / (1 + (g - 1) * y): gain g for dark pixels, rolling off to
++	 * unity at full scale so that the gain never clips highlights.
++	 */
++	return rgb * (g / (1.0 + (g - 1.0) * y));
++}
++
+ #if defined (QUAD_BAYER)
+ vec2 quad_cell(vec2 pixel)
+ {
+@@ -283,6 +304,9 @@ void main(void)
+ 	/* Colour Correction Matrix */
+ 	rgb = ccm * rgb;
+ 
++	/* Local tone mapping, in linear space */
++	rgb = apply_ltm(clamp(rgb, 0.0, 1.0), center_pixel);
++
+ 	/* Apply gamma after colour correction */
+ 	rgb = clamp(rgb, 0.0, 1.0);
+ 	rgb = pow(rgb, vec3(gamma));
+diff --git a/src/libcamera/shaders/bayer_unpacked.frag b/src/libcamera/shaders/bayer_unpacked.frag
+index d308dd2..7a7c050 100644
+--- a/src/libcamera/shaders/bayer_unpacked.frag
++++ b/src/libcamera/shaders/bayer_unpacked.frag
+@@ -30,6 +30,28 @@ uniform vec3            blacklevel;
+ uniform float           gamma;
+ uniform float           contrastExp;
+ 
++/*
++ * Local tone mapping: per-tile gain map, as log2(gain) / ltm_max_ev,
++ * bilinearly interpolated. ltm_window is the statistics window in input
++ * pixels (x, y, 1/w, 1/h), which the gain map covers.
++ */
++uniform vec2 tex_bayer_first_red;
++uniform sampler2D ltm_tex;
++uniform vec4 ltm_window;
++uniform float ltm_max_ev;
++
++vec3 apply_ltm(vec3 rgb, vec2 pixel)
++{
++    vec2 uv = (pixel - ltm_window.xy) * ltm_window.zw;
++    float g = exp2(texture2D(ltm_tex, uv).r * ltm_max_ev);
++    float y = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
++    /*
++     * y * g / (1 + (g - 1) * y): gain g for dark pixels, rolling off to
++     * unity at full scale so that the gain never clips highlights.
++     */
++    return rgb * (g / (1.0 + (g - 1.0) * y));
++}
++
+ float apply_contrast(float value)
+ {
+     // Apply simple S-curve
+@@ -141,6 +163,9 @@ void main(void) {
+     /* Colour Correction Matrix */
+     rgb = ccm * rgb;
+ 
++    /* Local tone mapping, in linear space */
++    rgb = apply_ltm(clamp(rgb, 0.0, 1.0), (center.zw - tex_bayer_first_red));
++
+     /* Apply gamma after colour correction */
+     rgb = clamp(rgb, 0.0, 1.0);
+     rgb = pow(rgb, vec3(gamma));
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index 98da136..e973cb9 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -124,6 +124,9 @@ int DebayerEGL::getShaderVariableLocations(void)
+ 	blackLevelUniformDataIn_ = glGetUniformLocation(programId_, "blacklevel");
+ 	gammaUniformDataIn_ = glGetUniformLocation(programId_, "gamma");
+ 	contrastExpUniformDataIn_ = glGetUniformLocation(programId_, "contrastExp");
++	ltmTextureUniform_ = glGetUniformLocation(programId_, "ltm_tex");
++	ltmWindowUniform_ = glGetUniformLocation(programId_, "ltm_window");
++	ltmMaxEvUniform_ = glGetUniformLocation(programId_, "ltm_max_ev");
+ 
+ 	textureUniformStep_ = glGetUniformLocation(programId_, "tex_step");
+ 	textureUniformSize_ = glGetUniformLocation(programId_, "tex_size");
+@@ -534,6 +537,32 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+ 	glUniform1f(contrastExpUniformDataIn_, params.contrastExp);
+ 	LOG(Debayer, Debug) << " contrastExpUniformDataIn_ " << contrastExpUniformDataIn_ << " data " << params.contrastExp;
+ 
++	/*
++	 * Local tone mapping gain map, on texture unit 2 (0 and 1 hold the
++	 * input and output images). Linear filtering interpolates the gains
++	 * between tile centres.
++	 */
++	glActiveTexture(GL_TEXTURE2);
++	if (!ltmTexture_) {
++		glGenTextures(1, &ltmTexture_);
++		glBindTexture(GL_TEXTURE_2D, ltmTexture_);
++		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++	}
++	glBindTexture(GL_TEXTURE_2D, ltmTexture_);
++	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++	glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, DebayerParams::kLtmCols,
++		     DebayerParams::kLtmRows, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE,
++		     params.ltmGains.data());
++	glUniform1i(ltmTextureUniform_, 2);
++	glUniform1f(ltmMaxEvUniform_, DebayerParams::kLtmMaxEv);
++	glUniform4f(ltmWindowUniform_, window_.x, window_.y,
++		    1.0f / std::max(window_.width, 1u),
++		    1.0f / std::max(window_.height, 1u));
++	glActiveTexture(GL_TEXTURE0);
++
+ 	return;
+ }
+ 
+diff --git a/src/libcamera/software_isp/debayer_egl.h b/src/libcamera/software_isp/debayer_egl.h
+index 8e6b4af..9864ec5 100644
+--- a/src/libcamera/software_isp/debayer_egl.h
++++ b/src/libcamera/software_isp/debayer_egl.h
+@@ -114,6 +114,12 @@ private:
+ 	/* Contrast */
+ 	GLint contrastExpUniformDataIn_;
+ 
++	/* Local tone mapping */
++	GLint ltmTextureUniform_;
++	GLint ltmWindowUniform_;
++	GLint ltmMaxEvUniform_;
++	GLuint ltmTexture_ = 0;
++
+ 	Size nativeOutputSize_;
+ 	Rectangle window_;
+ 	std::unique_ptr<SwStatsCpu> stats_;
+diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+index aeb6ad9..bf8d4e9 100644
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -196,7 +196,9 @@ static constexpr unsigned int kAwbSaturation = 235;
+ 	uint64_t awbR = 0;                \
+ 	uint64_t awbG = 0;                \
+ 	uint64_t awbB = 0;                \
+-	uint32_t awbN = 0;
++	uint32_t awbN = 0;                \
++	uint32_t *tileSum = &stats.tileSum[tileBase_]; \
++	uint32_t *tileCount = &stats.tileCount[tileBase_];
+ 
+ #define SWSTATS_ACCUMULATE_LINE_STATS(div) \
+ 	sumR += r;                         \
+@@ -227,6 +229,14 @@ static constexpr unsigned int kAwbSaturation = 235;
+ 		awbG += g;                 \
+ 		awbB += b;                 \
+ 		awbN++;                    \
++	}                                  \
++                                           \
++	{                                  \
++		unsigned int tc = ((focusIdx - 1) * tileColMul_) >> 16; \
++		if (tc >= SwIspStats::kLtmCols) \
++			tc = SwIspStats::kLtmCols - 1; \
++		tileSum[tc] += yVal / (div);   \
++		tileCount[tc]++;           \
+ 	}
+ 
+ #define SWSTATS_FINISH_LINE_STATS()        \
+@@ -472,6 +482,8 @@ void SwStatsCpu::startFrame(uint32_t frame)
+ 		s.focusSamples = 0;
+ 		s.awbSum_ = RGB<uint64_t>({ 0, 0, 0 });
+ 		s.awbCount = 0;
++		s.tileSum.fill(0);
++		s.tileCount.fill(0);
+ 	}
+ }
+ 
+@@ -494,6 +506,8 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+ 		sharedStats_->focusSamples = 0;
+ 		sharedStats_->awbSum_ = RGB<uint64_t>({ 0, 0, 0 });
+ 		sharedStats_->awbCount = 0;
++		sharedStats_->tileSum.fill(0);
++		sharedStats_->tileCount.fill(0);
+ 		for (const auto &s : stats_) {
+ 			sharedStats_->sum_ += s.sum_;
+ 			for (unsigned int j = 0; j < SwIspStats::kYHistogramSize; j++)
+@@ -503,6 +517,10 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+ 			sharedStats_->focusSamples += s.focusSamples;
+ 			sharedStats_->awbSum_ += s.awbSum_;
+ 			sharedStats_->awbCount += s.awbCount;
++			for (unsigned int j = 0; j < s.tileSum.size(); j++) {
++				sharedStats_->tileSum[j] += s.tileSum[j];
++				sharedStats_->tileCount[j] += s.tileCount[j];
++			}
+ 		}
+ 
+ 		sharedStats_->sum_ >>= sumShift_;
+@@ -682,6 +700,9 @@ void SwStatsCpu::setWindow(const Rectangle &window)
+ 	const unsigned int samples = window_.width / 4;
+ 	focusSampleStart_ = samples / 4;
+ 	focusSampleEnd_ = samples - samples / 4;
++	/* Map the sample index along a line to a tile column. */
++	tileColMul_ = samples ? ((SwIspStats::kLtmCols << 16) + samples - 1) / samples : 0;
++
+ 	focusYStart_ = window_.y + window_.height / 4;
+ 	focusYEnd_ = window_.y + window_.height - window_.height / 4;
+ }
+@@ -705,6 +726,7 @@ void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)
+ 		linePointers[2] = src + stride_;
+ 		const unsigned int absY = window_.y + y;
+ 		focusLine_ = absY >= focusYStart_ && absY < focusYEnd_;
++		tileBase_ = tileRowBase(absY);
+ 		(this->*stats0_)(linePointers, stats_[0]);
+ 		src += stride_ * 2;
+ 	}
+@@ -717,6 +739,7 @@ void SwStatsCpu::processQuadBayerFrame(MappedFrameBuffer &in)
+ 
+ 	focusLine_ = false;
+ 	for (unsigned int y = 0; y + 3 < window_.height; y += 8) {
++		tileBase_ = tileRowBase(window_.y + y);
+ 		for (unsigned int row = 0; row < 4; ++row)
+ 			rows[row] = src + row * stride_ + window_.x * 5 / 4;
+ 		statsQuadRGGB10P(rows, stats_[0]);
+-- 
+2.56.0
+

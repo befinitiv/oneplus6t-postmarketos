@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 5 Nov 2026 10:21:48 +0100
+Subject: [PATCH] media: i2c: imx519: Fix the C-PHY pixel rate
+
+The C-PHY pixel rate reported through V4L2_CID_PIXEL_RATE (1143.77 MHz)
+and the internal clock used for frame length maths (603.47 MHz) are both
+wrong. Measured from frame timestamps on a OnePlus 6T, the line time is
+line_length_pck / 686.26 MHz in every mode:
+
+  mode         line_length  lines  frame interval  line time  /686.26MHz
+  1920x1080        9689      1080      15.251 ms    14.12 us   14.12 us
+  2328x1748        9234      2178      29.308 ms    13.46 us   13.46 us
+  3840x2160       14448      2160      45.464 ms    21.05 us   21.05 us
+  4656x3496       16896      3572      87.95 ms     24.62 us   24.62 us
+
+Userspace derives line and frame timing from V4L2_CID_PIXEL_RATE, so
+exposure times, frame durations and frame rate limits computed by
+libcamera were off by a factor of 5/3. Use the measured clock for both.
+
+The VFE clock selected by camss from the pixel rate does not change
+(320 MHz in both cases), and CSIPHY/CSID clocks depend on the link
+frequency only.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ drivers/media/i2c/imx519.c | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/i2c/imx519.c b/drivers/media/i2c/imx519.c
+index 4834d68..648a094 100644
+--- a/drivers/media/i2c/imx519.c
++++ b/drivers/media/i2c/imx519.c
+@@ -100,10 +100,12 @@
+ /*
+  * Pixel rates reported to userspace.
+  * D-PHY: 4 lanes * 740 MHz * 2 bits/symbol / 10 bpp = 592 Mpix/s
+- * C-PHY: 3 trios * 500.4 MHz * 2.28 bits/symbol * 16/7 / 10 bpp ≈ 1143.77 Mpix/s
++ * C-PHY: the pixel array clock, see IMX519_PIXCLK_CPHY. V4L2_CID_PIXEL_RATE
++ *        is what userspace derives line and frame timing from, so it must be
++ *        the clock that line_length_pck counts.
+  */
+ #define IMX519_PIXEL_RATE_DPHY		592000000LL
+-#define IMX519_PIXEL_RATE_CPHY		1143770000LL
++#define IMX519_PIXEL_RATE_CPHY		686262000LL
+ 
+ /*
+  * Internal total pixel clock used for frame-length timing math.
+@@ -111,10 +113,12 @@
+  * distinct from the V4L2 pixel rate (active data bandwidth on the link).
+  *
+  * D-PHY: 8320 * 4006 * 30 = 999897600
+- * C-PHY: 16896 * 3572 * 10 = 603471120 (full-res 10fps), verified across modes
++ * C-PHY: measured from frame timestamps on a OnePlus 6T: the line time is
++ *        line_length_pck / 686.26 MHz in the full-res (16896 * 3572 at
++ *        11.37 fps), 2328x1748, 3840x2160 and 1920x1080 modes alike.
+  */
+ #define IMX519_PIXCLK_DPHY		999897600LL
+-#define IMX519_PIXCLK_CPHY		603471120LL
++#define IMX519_PIXCLK_CPHY		686262000LL
+ 
+ #define IMX519_FRAME_LENGTH_MAX		0xffdc
+ 

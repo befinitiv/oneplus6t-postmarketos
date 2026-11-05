@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 5 Nov 2026 10:21:48 +0100
+Subject: [PATCH] media: i2c: imx519: Send on-chip phase detection data
+
+The IMX519 can measure the phase difference of its PDAF pixels in a window
+itself (Sony "type 1" PDAF) and send the result with every frame as one
+line of user defined data type 0x36 on virtual channel 0. Enable this with
+the vendor driver's settings in the full resolution and 4K modes, using
+the central third of the image as window, and describe the line as stream
+1 in a frame descriptor so the receiver can capture it.
+
+In the line each byte is carried in the upper 8 bits of a RAW10 pixel.
+Bytes 10-12 hold an 11 bit confidence followed by the signed 11 bit phase
+difference in 1/16 pixel. The new pdaf module parameter turns it off.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ drivers/media/i2c/imx519.c | 105 +++++++++++++++++++++++++++++++++++--
+ 1 file changed, 102 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/i2c/imx519.c b/drivers/media/i2c/imx519.c
+index 648a094..7b92d61 100644
+--- a/drivers/media/i2c/imx519.c
++++ b/drivers/media/i2c/imx519.c
+@@ -15,6 +15,7 @@
+ #include <linux/of_device.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
++#include <media/mipi-csi2.h>
+ #include <media/v4l2-cci.h>
+ #include <media/v4l2-ctrls.h>
+ #include <media/v4l2-device.h>
+@@ -22,6 +23,43 @@
+ #include <media/v4l2-fwnode.h>
+ #include <media/v4l2-mediabus.h>
+ 
++static bool pdaf = true;
++module_param(pdaf, bool, 0644);
++MODULE_PARM_DESC(pdaf, "Send on-chip phase detection results (VC 0, DT 0x36)");
++
++/*
++ * On-chip phase detection ("type 1" PDAF, settings from the vendor driver):
++ * the sensor measures the phase difference in one window and sends the
++ * result as an extra line of user defined data type 0x36 with each frame.
++ * Window corners are in output pixels.
++ */
++#define IMX519_REG_PDAF_CTRL		CCI_REG8(0x3e20)
++#define IMX519_REG_PDAF_OUT_EN		CCI_REG8(0x3e37)
++#define IMX519_REG_PDAF_AREA_MODE	CCI_REG8(0x38a3)
++#define IMX519_REG_PDAF_WIN_X_START	CCI_REG16(0x38b4)
++#define IMX519_REG_PDAF_WIN_Y_START	CCI_REG16(0x38b6)
++#define IMX519_REG_PDAF_WIN_X_END	CCI_REG16(0x38b8)
++#define IMX519_REG_PDAF_WIN_Y_END	CCI_REG16(0x38ba)
++#define IMX519_PDAF_DT			MIPI_CSI2_DT_USER_DEFINED(6)
++
++static const struct cci_reg_sequence imx519_pdaf_regs[] = {
++	{ IMX519_REG_PDAF_CTRL, 0x01 },
++	{ IMX519_REG_PDAF_OUT_EN, 0x01 },
++	{ IMX519_REG_PDAF_AREA_MODE, 0x02 },
++	{ CCI_REG8(0x38ac), 0x01 },
++	{ CCI_REG8(0x38ad), 0x00 },
++	{ CCI_REG8(0x38ae), 0x00 },
++	{ CCI_REG8(0x38af), 0x00 },
++	{ CCI_REG8(0x38b0), 0x00 },
++	{ CCI_REG8(0x38b1), 0x00 },
++	{ CCI_REG8(0x38b2), 0x00 },
++	{ CCI_REG8(0x38b3), 0x00 },
++	{ CCI_REG16(0x38a4), 90 },
++	{ CCI_REG16(0x38a6), 80 },
++	{ CCI_REG16(0x38a8), 560 },
++	{ CCI_REG16(0x38aa), 552 },
++};
++
+ /* Chip ID */
+ #define IMX519_REG_CHIP_ID		CCI_REG16(0x0016)
+ #define IMX519_CHIP_ID			0x0519
+@@ -202,6 +240,8 @@ struct imx519_mode {
+ 	struct v4l2_fract timeperframe_min;
+ 	struct v4l2_fract timeperframe_default;
+ 	struct imx519_reg_list reg_list;
++	/* The sensor computes phase detection (PDAF) data in this mode */
++	bool pdaf;
+ };
+ 
+ /* PHY-specific configuration (link rate, PLL, signaling) */
+@@ -788,7 +828,8 @@ static const struct imx519_mode imx519_modes_cphy[] = {
+ 		.reg_list = {
+ 			.num_of_regs = ARRAY_SIZE(mode_4656x3496_cphy_regs),
+ 			.regs = mode_4656x3496_cphy_regs,
+-		}
++		},
++		.pdaf = true,
+ 	},
+ 	{
+ 		/* 4K 21fps */
+@@ -812,7 +853,8 @@ static const struct imx519_mode imx519_modes_cphy[] = {
+ 		.reg_list = {
+ 			.num_of_regs = ARRAY_SIZE(mode_3840x2160_cphy_regs),
+ 			.regs = mode_3840x2160_cphy_regs,
+-		}
++		},
++		.pdaf = true,
+ 	},
+ 	{
+ 		/* 2x2 binned 30fps */
+@@ -836,7 +878,11 @@ static const struct imx519_mode imx519_modes_cphy[] = {
+ 		.reg_list = {
+ 			.num_of_regs = ARRAY_SIZE(mode_2328x1748_cphy_regs),
+ 			.regs = mode_2328x1748_cphy_regs,
+-		}
++		},
++		/*
++		 * The sensor sends phase detection data in this mode too, but
++		 * with a phase difference that does not follow the lens.
++		 */
+ 	},
+ 	{
+ 		/* 1080p 60fps */
+@@ -1480,6 +1526,24 @@ static int imx519_start_streaming(struct imx519 *imx519)
+ 		return ret;
+ 	}
+ 
++	if (pdaf && imx519->mode->pdaf) {
++		const struct imx519_mode *mode = imx519->mode;
++		/* Central third of the image, as the vendor driver does */
++		u32 w = mode->width / 3, h = mode->height / 3;
++		u32 x = (mode->width - w) / 2, y = (mode->height - h) / 2;
++
++		cci_multi_reg_write(imx519->regmap, imx519_pdaf_regs,
++				    ARRAY_SIZE(imx519_pdaf_regs), &ret);
++		cci_write(imx519->regmap, IMX519_REG_PDAF_WIN_X_START, x, &ret);
++		cci_write(imx519->regmap, IMX519_REG_PDAF_WIN_Y_START, y, &ret);
++		cci_write(imx519->regmap, IMX519_REG_PDAF_WIN_X_END, x + w - 1, &ret);
++		cci_write(imx519->regmap, IMX519_REG_PDAF_WIN_Y_END, y + h - 1, &ret);
++		if (ret) {
++			dev_err(&client->dev, "%s failed to set PDAF\n", __func__);
++			return ret;
++		}
++	}
++
+ 	/* Apply customized values from user */
+ 	ret =  __v4l2_ctrl_handler_setup(imx519->sd.ctrl_handler);
+ 	if (ret)
+@@ -1682,12 +1746,47 @@ static const struct v4l2_subdev_video_ops imx519_video_ops = {
+ 	.s_stream = imx519_set_stream,
+ };
+ 
++static int imx519_get_frame_desc(struct v4l2_subdev *sd, unsigned int pad,
++				 struct v4l2_mbus_frame_desc *fd)
++{
++	struct imx519 *imx519 = to_imx519(sd);
++	const struct imx519_mode *mode;
++
++	if (pad != IMAGE_PAD)
++		return -EINVAL;
++
++	mutex_lock(&imx519->mutex);
++	mode = imx519->mode;
++
++	memset(fd, 0, sizeof(*fd));
++	fd->type = V4L2_MBUS_FRAME_DESC_TYPE_CSI2;
++	fd->entry[0].stream = 0;
++	fd->entry[0].pixelcode = imx519_get_format_code(imx519);
++	fd->entry[0].bus.csi2.vc = 0;
++	fd->entry[0].bus.csi2.dt = MIPI_CSI2_DT_RAW10;
++	fd->num_entries = 1;
++
++	/* Phase detection result: one line per frame, as wide as the image */
++	if (pdaf && mode->pdaf) {
++		fd->entry[1].stream = 1;
++		fd->entry[1].pixelcode = MEDIA_BUS_FMT_METADATA_FIXED;
++		fd->entry[1].length = mode->width * 10 / 8;
++		fd->entry[1].bus.csi2.vc = 0;
++		fd->entry[1].bus.csi2.dt = IMX519_PDAF_DT;
++		fd->num_entries = 2;
++	}
++	mutex_unlock(&imx519->mutex);
++
++	return 0;
++}
++
+ static const struct v4l2_subdev_pad_ops imx519_pad_ops = {
+ 	.enum_mbus_code = imx519_enum_mbus_code,
+ 	.get_fmt = imx519_get_pad_format,
+ 	.set_fmt = imx519_set_pad_format,
+ 	.get_selection = imx519_get_selection,
+ 	.enum_frame_size = imx519_enum_frame_size,
++	.get_frame_desc = imx519_get_frame_desc,
+ };
+ 
+ static const struct v4l2_subdev_ops imx519_subdev_ops = {

@@ -1,0 +1,564 @@
+From 1c78b03acc533a3c91215ed2821dba625c0ffc90 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 3 Nov 2026 20:14:29 +0100
+Subject: [PATCH] pipeline: simple: Capture sensor phase detection data
+
+Some Sony sensors such as the IMX519 measure the phase difference of
+their PDAF pixels and send the result with every frame as an extra line
+with its own CSI-2 data type. On Qualcomm CAMSS the kernel routes it to
+the CSID source pad after the image one (RDI1).
+
+For such sensors, enable that path next to the image, capture it on its
+video node, decode the confidence and phase difference, and pass the
+result matching each frame (by timestamp) to the soft IPA with the
+statistics. Capturing it is optional: any failure only disables it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ .../internal/software_isp/software_isp.h      |   3 +-
+ include/libcamera/ipa/soft.mojom              |  14 +-
+ src/ipa/simple/ipa_context.h                  |   4 +
+ src/ipa/simple/soft_simple.cpp                |   8 +-
+ src/libcamera/pipeline/simple/simple.cpp      | 328 +++++++++++++++++-
+ src/libcamera/software_isp/software_isp.cpp   |   6 +-
+ 6 files changed, 356 insertions(+), 7 deletions(-)
+
+diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
+index c25e6f6..376f968 100644
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -72,7 +72,8 @@ public:
+ 			  std::vector<std::unique_ptr<FrameBuffer>> *buffers);
+ 
+ 	void processStats(const uint32_t frame, const uint32_t bufferId,
+-			  const ControlList &sensorControls);
++			  const ControlList &sensorControls,
++			  const ipa::soft::PdafResult &pdaf);
+ 
+ 	int start();
+ 	void stop();
+diff --git a/include/libcamera/ipa/soft.mojom b/include/libcamera/ipa/soft.mojom
+index 33c0074..230ec1a 100644
+--- a/include/libcamera/ipa/soft.mojom
++++ b/include/libcamera/ipa/soft.mojom
+@@ -8,6 +8,17 @@ module ipa.soft;
+ 
+ import "include/libcamera/ipa/core.mojom";
+ 
++/*
++ * Phase detection autofocus data measured by the sensor for a frame: the
++ * phase difference between the left and right looking PDAF pixels in pixels
++ * (zero when in focus) and the sensor's confidence in it (0 to 2047).
++ */
++struct PdafResult {
++	bool valid;
++	float phase;
++	uint32 confidence;
++};
++
+ struct IPAConfigInfo {
+ 	libcamera.ControlInfoMap sensorControls;
+ 	libcamera.IPACameraSensorInfo sensorInfo;
+@@ -30,7 +41,8 @@ interface IPASoftInterface {
+ 	[async] computeParams(uint32 frame);
+ 	[async] processStats(uint32 frame,
+ 			     uint32 bufferId,
+-			     libcamera.ControlList sensorControls);
++			     libcamera.ControlList sensorControls,
++			     PdafResult pdaf);
+ };
+ 
+ interface IPASoftEventInterface {
+diff --git a/src/ipa/simple/ipa_context.h b/src/ipa/simple/ipa_context.h
+index 45fe606..4d39ea5 100644
+--- a/src/ipa/simple/ipa_context.h
++++ b/src/ipa/simple/ipa_context.h
+@@ -13,6 +13,8 @@
+ 
+ #include <libcamera/controls.h>
+ 
++#include <libcamera/ipa/soft_ipa_interface.h>
++
+ #include "libcamera/internal/matrix.h"
+ #include "libcamera/internal/vector.h"
+ 
+@@ -90,6 +92,8 @@ struct IPAFrameContext : public FrameContext {
+ 	float gamma;
+ 	std::optional<float> contrast;
+ 	std::optional<float> saturation;
++
++	PdafResult pdaf;
+ };
+ 
+ struct IPAContext {
+diff --git a/src/ipa/simple/soft_simple.cpp b/src/ipa/simple/soft_simple.cpp
+index a2f1af4..0169082 100644
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -74,7 +74,8 @@ public:
+ 	void queueRequest(const uint32_t frame, const ControlList &controls) override;
+ 	void computeParams(const uint32_t frame) override;
+ 	void processStats(const uint32_t frame, const uint32_t bufferId,
+-			  const ControlList &sensorControls) override;
++			  const ControlList &sensorControls,
++			  const PdafResult &pdaf) override;
+ 
+ protected:
+ 	std::string logPrefix() const override;
+@@ -354,10 +355,13 @@ void IPASoftSimple::computeParams(const uint32_t frame)
+ 
+ void IPASoftSimple::processStats(const uint32_t frame,
+ 				 [[maybe_unused]] const uint32_t bufferId,
+-				 const ControlList &sensorControls)
++				 const ControlList &sensorControls,
++				 const PdafResult &pdaf)
+ {
+ 	IPAFrameContext &frameContext = context_.frameContexts.get(frame);
+ 
++	frameContext.pdaf = pdaf;
++
+ 	frameContext.sensor.exposure =
+ 		sensorControls.get(V4L2_CID_EXPOSURE).get<int32_t>();
+ 	int32_t again = sensorControls.get(V4L2_CID_ANALOGUE_GAIN).get<int32_t>();
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 3be6f14..2dbc9e0 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include <algorithm>
++#include <deque>
+ #include <iterator>
+ #include <list>
+ #include <map>
+@@ -42,6 +43,7 @@
+ #include "libcamera/internal/device_enumerator.h"
+ #include "libcamera/internal/formats.h"
+ #include "libcamera/internal/global_configuration.h"
++#include "libcamera/internal/mapped_framebuffer.h"
+ #include "libcamera/internal/media_device.h"
+ #include "libcamera/internal/pipeline_handler.h"
+ #include "libcamera/internal/request.h"
+@@ -276,6 +278,222 @@ bool isRaw(const StreamConfiguration &cfg)
+ 
+ } /* namespace */
+ 
++/*
++ * Phase detection data sent by the sensor next to the image
++ *
++ * Some Sony sensors, such as the IMX519, measure the phase difference of
++ * their PDAF pixels themselves and send the result with each frame as an
++ * extra line with its own CSI-2 data type. On Qualcomm CAMSS the kernel
++ * routes it to the CSID source pad following the image's (RDI1), from where
++ * it is captured on a video node of its own. The line carries one byte in
++ * the upper 8 bits of each RAW10 pixel: bytes 10 to 12 hold an 11 bit
++ * confidence and a signed 11 bit phase difference in 1/16 pixel.
++ */
++class SimplePdaf
++{
++public:
++	SimplePdaf(MediaLink *link, MediaEntity *video, std::vector<Size> sizes)
++		: link_(link), videoEntity_(video), sizes_(std::move(sizes))
++	{
++	}
++
++	int init();
++	void configure(const Size &sensorSize);
++	void start();
++	void stop();
++
++	ipa::soft::PdafResult result(uint64_t timestamp) const;
++
++private:
++	/* Lines per frame, the sensor sends the result and empty lines */
++	static constexpr unsigned int kLines = 640;
++	static constexpr unsigned int kBufferCount = 4;
++	static constexpr unsigned int kMaxSamples = 8;
++
++	void bufferReady(FrameBuffer *buffer);
++
++	MediaLink *link_;
++	MediaEntity *videoEntity_;
++	std::vector<Size> sizes_;
++
++	std::unique_ptr<V4L2Subdevice> csid_;
++	std::unique_ptr<V4L2Subdevice> rdi_;
++	std::unique_ptr<V4L2VideoDevice> video_;
++	std::vector<std::unique_ptr<FrameBuffer>> buffers_;
++	std::map<const FrameBuffer *, std::unique_ptr<MappedFrameBuffer>> maps_;
++
++	struct Sample {
++		uint64_t timestamp;
++		ipa::soft::PdafResult result;
++	};
++	std::deque<Sample> samples_;
++
++	bool configured_ = false;
++	bool running_ = false;
++};
++
++int SimplePdaf::init()
++{
++	csid_ = std::make_unique<V4L2Subdevice>(link_->source()->entity());
++	rdi_ = std::make_unique<V4L2Subdevice>(link_->sink()->entity());
++	video_ = std::make_unique<V4L2VideoDevice>(videoEntity_);
++
++	int ret = csid_->open();
++	if (!ret)
++		ret = rdi_->open();
++	if (!ret)
++		ret = video_->open();
++	if (ret)
++		return ret;
++
++	video_->bufferReady.connect(this, &SimplePdaf::bufferReady);
++
++	return 0;
++}
++
++void SimplePdaf::configure(const Size &sensorSize)
++{
++	configured_ = false;
++
++	if (std::find(sizes_.begin(), sizes_.end(), sensorSize) == sizes_.end())
++		return;
++
++	/* The pipeline setup disabled the link, as all others. */
++	int ret = link_->setEnabled(true);
++	if (ret < 0) {
++		LOG(SimplePipeline, Warning)
++			<< "Failed to enable PDAF link: " << strerror(-ret);
++		return;
++	}
++
++	V4L2SubdeviceFormat format{};
++	format.code = MEDIA_BUS_FMT_SRGGB10_1X10;
++	format.size = { sensorSize.width, kLines };
++
++	ret = csid_->setFormat(link_->source()->index(), &format);
++	if (!ret)
++		ret = rdi_->setFormat(link_->sink()->index(), &format);
++
++	V4L2DeviceFormat videoFormat{};
++	videoFormat.fourcc = V4L2PixelFormat(V4L2_PIX_FMT_SRGGB10P);
++	videoFormat.size = format.size;
++	if (!ret)
++		ret = video_->setFormat(&videoFormat);
++
++	if (ret < 0 || videoFormat.size != format.size) {
++		LOG(SimplePipeline, Warning) << "Failed to configure PDAF capture";
++		link_->setEnabled(false);
++		return;
++	}
++
++	LOG(SimplePipeline, Debug) << "PDAF capture: " << videoFormat;
++	configured_ = true;
++}
++
++void SimplePdaf::start()
++{
++	if (!configured_)
++		return;
++
++	int ret = video_->allocateBuffers(kBufferCount, &buffers_);
++	if (ret < 0) {
++		LOG(SimplePipeline, Warning)
++			<< "Failed to allocate PDAF buffers: " << strerror(-ret);
++		return;
++	}
++
++	for (const std::unique_ptr<FrameBuffer> &buffer : buffers_) {
++		auto map = std::make_unique<MappedFrameBuffer>(buffer.get(),
++							       MappedFrameBuffer::MapFlag::Read);
++		if (!map->isValid()) {
++			LOG(SimplePipeline, Warning) << "Failed to map PDAF buffer";
++			stop();
++			return;
++		}
++		maps_[buffer.get()] = std::move(map);
++		video_->queueBuffer(buffer.get());
++	}
++
++	ret = video_->streamOn();
++	if (ret < 0) {
++		LOG(SimplePipeline, Warning)
++			<< "Failed to start PDAF capture: " << strerror(-ret);
++		stop();
++		return;
++	}
++
++	running_ = true;
++}
++
++void SimplePdaf::stop()
++{
++	if (running_)
++		video_->streamOff();
++	running_ = false;
++
++	video_->releaseBuffers();
++	maps_.clear();
++	buffers_.clear();
++	samples_.clear();
++}
++
++void SimplePdaf::bufferReady(FrameBuffer *buffer)
++{
++	if (buffer->metadata().status != FrameMetadata::FrameSuccess) {
++		if (buffer->metadata().status != FrameMetadata::FrameCancelled)
++			video_->queueBuffer(buffer);
++		return;
++	}
++
++	const Span<uint8_t> data = maps_[buffer]->planes()[0];
++	ipa::soft::PdafResult result{};
++
++	if (data.size() >= 16) {
++		uint32_t confidence = (data[10] << 3) | (data[11] >> 5);
++		int32_t phase = ((data[11] & 0x1f) << 6) | (data[12] >> 2);
++		if (phase >= 1024)
++			phase -= 2048;
++
++		result.valid = confidence > 0;
++		result.phase = phase / 16.0f;
++		result.confidence = confidence;
++	}
++
++	samples_.push_back({ buffer->metadata().timestamp, result });
++	if (samples_.size() > kMaxSamples)
++		samples_.pop_front();
++
++	video_->queueBuffer(buffer);
++}
++
++/* Return the result captured closest to the image frame timestamp */
++ipa::soft::PdafResult SimplePdaf::result(uint64_t timestamp) const
++{
++	const Sample *best = nullptr;
++	uint64_t bestDiff = UINT64_MAX;
++
++	for (const Sample &sample : samples_) {
++		uint64_t diff = sample.timestamp > timestamp
++				      ? sample.timestamp - timestamp
++				      : timestamp - sample.timestamp;
++		if (diff < bestDiff) {
++			bestDiff = diff;
++			best = &sample;
++		}
++	}
++
++	/* Accept results from the same frame only, frames are >= 8 ms apart */
++	if (!best || bestDiff > 4000000)
++		return {};
++
++	LOG(SimplePipeline, Debug)
++		<< "PDAF phase " << best->result.phase
++		<< " confidence " << best->result.confidence
++		<< " (" << static_cast<int64_t>(best->timestamp - timestamp) / 1000 << " us)";
++
++	return best->result;
++}
++
+ class SimpleCameraData : public Camera::Private
+ {
+ public:
+@@ -362,8 +580,13 @@ public:
+ 	std::unique_ptr<SoftwareIsp> swIsp_;
+ 	SimpleFrames frameInfo_;
+ 
++	std::unique_ptr<SimplePdaf> pdaf_;
++	/* Image timestamps of the frames being processed, for PDAF matching */
++	std::map<uint32_t, uint64_t> frameTimestamps_;
++
+ private:
+ 	void tryPipeline(unsigned int code, const Size &size);
++	void initPdaf();
+ 	static std::vector<const MediaPad *> routedSourcePads(MediaPad *sink);
+ 
+ 	void tryCompleteRequest(Request *request);
+@@ -595,6 +818,79 @@ SimpleCameraData::SimpleCameraData(SimplePipelineHandler *pipe,
+ 			       });
+ }
+ 
++/*
++ * Sensors sending phase detection data that the pipeline can capture, and the
++ * sensor output sizes in which it is usable.
++ */
++static const std::map<std::string, std::vector<Size>> pdafSensors = {
++	{ "imx519", { { 4656, 3496 }, { 3840, 2160 }, { 2328, 1748 }, { 1920, 1080 } } },
++};
++
++void SimpleCameraData::initPdaf()
++{
++	auto sensorIt = pdafSensors.find(sensor_->model());
++	if (sensorIt == pdafSensors.end())
++		return;
++
++	/*
++	 * Find the CSID in the pipeline and the RDI that its next source pad
++	 * feeds on the same VFE as the image, e.g. msm_csid0 pad 2 ->
++	 * msm_vfe0_rdi1 -> msm_vfe0_video1 for an image on msm_csid0 pad 1 ->
++	 * msm_vfe0_rdi0.
++	 */
++	for (auto it = entities_.begin(); it != entities_.end(); ++it) {
++		const Entity &e = *it;
++		if (!e.source || e.entity->name().rfind("msm_csid", 0) != 0)
++			continue;
++
++		auto next = std::next(it);
++		if (next == entities_.end())
++			return;
++
++		const std::string &rdiName = next->entity->name();
++		const std::string vfe = rdiName.substr(0, rdiName.find("_rdi"));
++
++		for (MediaPad *pad : e.entity->pads()) {
++			if (!(pad->flags() & MEDIA_PAD_FL_SOURCE) ||
++			    pad->index() != e.source->index() + 1)
++				continue;
++
++			for (MediaLink *link : pad->links()) {
++				MediaEntity *rdi = link->sink()->entity();
++				if (rdi->name().rfind(vfe + "_rdi", 0) != 0)
++					continue;
++
++				for (MediaPad *rdiPad : rdi->pads()) {
++					if (!(rdiPad->flags() & MEDIA_PAD_FL_SOURCE))
++						continue;
++
++					for (MediaLink *out : rdiPad->links()) {
++						MediaEntity *video = out->sink()->entity();
++						if (video->function() != MEDIA_ENT_F_IO_V4L)
++							continue;
++
++						auto pdaf = std::make_unique<SimplePdaf>(
++							link, video, sensorIt->second);
++						if (pdaf->init()) {
++							LOG(SimplePipeline, Warning)
++								<< "Failed to open PDAF capture";
++							return;
++						}
++
++						LOG(SimplePipeline, Info)
++							<< "Capturing PDAF data on "
++							<< video->name();
++						pdaf_ = std::move(pdaf);
++						return;
++					}
++				}
++			}
++		}
++
++		return;
++	}
++}
++
+ SimplePipelineHandler *SimpleCameraData::pipe()
+ {
+ 	return static_cast<SimplePipelineHandler *>(Camera::Private::pipe());
+@@ -651,6 +947,9 @@ int SimpleCameraData::init()
+ 	if (ret < 0)
+ 		return ret;
+ 
++	if (swIsp_)
++		initPdaf();
++
+ 	/*
+ 	 * Generate the list of possible pipeline configurations by trying each
+ 	 * media bus format and size supported by the sensor.
+@@ -974,8 +1273,16 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 			 * queueBuffers because unique_ptr's make buffer->request() invalid
+ 			 * already here.
+ 			 */
++		{
++			if (pdaf_) {
++				frameTimestamps_[request->sequence()] =
++					buffer->metadata().timestamp;
++				while (frameTimestamps_.size() > 16)
++					frameTimestamps_.erase(frameTimestamps_.begin());
++			}
+ 			swIsp_->queueBuffers(request->sequence(), buffer,
+ 					     conversionQueue_.front().outputs);
++		}
+ 
+ 		conversionQueue_.pop();
+ 		return;
+@@ -1037,8 +1344,16 @@ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
+ 
+ void SimpleCameraData::ispStatsReady(uint32_t frame, uint32_t bufferId)
+ {
++	ipa::soft::PdafResult pdaf{};
++
++	if (pdaf_) {
++		auto it = frameTimestamps_.find(frame);
++		if (it != frameTimestamps_.end())
++			pdaf = pdaf_->result(it->second);
++	}
++
+ 	swIsp_->processStats(frame, bufferId,
+-			     delayedCtrls_->get(frame));
++			     delayedCtrls_->get(frame), pdaf);
+ }
+ 
+ void SimpleCameraData::metadataReady(uint32_t frame, const ControlList &metadata)
+@@ -1599,6 +1914,9 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 			<< ", got " << captureFormat.planes[0].bpl;
+ 	}
+ 
++	if (data->pdaf_)
++		data->pdaf_->configure(format.size);
++
+ 	/* Configure the converter if needed. */
+ 	std::vector<std::reference_wrapper<const StreamConfiguration>> outputCfgs;
+ 	data->useConversion_ = config->needConversion();
+@@ -1728,6 +2046,10 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 				video->queueBuffer(buffer.get());
+ 	}
+ 
++	/* PDAF data is optional, failing to capture it is not an error. */
++	if (data->pdaf_)
++		data->pdaf_->start();
++
+ 	return 0;
+ }
+ 
+@@ -1743,6 +2065,10 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ 							 &DelayedControls::applyControls);
+ 	}
+ 
++	if (data->pdaf_)
++		data->pdaf_->stop();
++	data->frameTimestamps_.clear();
++
+ 	if (data->useConversion_) {
+ 		if (data->converter_)
+ 			data->converter_->stop();
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index e4b74c7..12d6a63 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -220,15 +220,17 @@ SoftwareIsp::~SoftwareIsp()
+  * \param[in] frame The frame number
+  * \param[in] bufferId ID of the statistics buffer
+  * \param[in] sensorControls The sensor controls
++ * \param[in] pdaf Phase detection data from the sensor for the frame, if any
+  *
+  * Requests the IPA to calculate new parameters for ISP and new control
+  * values for the sensor.
+  */
+ void SoftwareIsp::processStats(const uint32_t frame, const uint32_t bufferId,
+-			       const ControlList &sensorControls)
++			       const ControlList &sensorControls,
++			       const ipa::soft::PdafResult &pdaf)
+ {
+ 	ASSERT(ipa_);
+-	ipa_->processStats(frame, bufferId, sensorControls);
++	ipa_->processStats(frame, bufferId, sensorControls, pdaf);
+ }
+ 
+ /**
+-- 
+2.56.0
+

@@ -1,0 +1,398 @@
+From a3d706c3e501cc979dd4eae4e5835143664acf6d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 3 Nov 2026 20:14:29 +0100
+Subject: [PATCH] ipa: simple: af: Use the sensor phase detection data
+
+When the sensor reports a phase difference with enough confidence, move
+the lens by it directly (lens codes per pixel from the tuning file),
+repeating until it is within a tolerance, instead of sweeping. In
+AfModeContinuous track focus by watching it and refocus when the subject
+goes out of focus. The contrast sweep and hill-climb remain the fallback
+for scenes without enough detail or light.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ src/ipa/simple/algorithms/af.cpp | 232 +++++++++++++++++++++++++++++--
+ src/ipa/simple/algorithms/af.h   |  34 +++++
+ 2 files changed, 253 insertions(+), 13 deletions(-)
+
+diff --git a/src/ipa/simple/algorithms/af.cpp b/src/ipa/simple/algorithms/af.cpp
+index c21f863..2966424 100644
+--- a/src/ipa/simple/algorithms/af.cpp
++++ b/src/ipa/simple/algorithms/af.cpp
+@@ -16,6 +16,14 @@
+  * drops or the brightness changes significantly for a while, a new scan is
+  * started once the scene is stable again. AfModeAuto scans on AfTrigger,
+  * and AfModeManual applies LensPosition.
++ *
++ * Sensors with phase detection (PDAF) pixels may report the phase difference
++ * between their left and right looking pixels in the frame centre, which is
++ * zero in focus and, near focus, proportional to the lens movement needed to
++ * get there. When the sensor is confident about it, the lens is moved by the
++ * phase difference directly, repeating until it is small, and in
++ * AfModeContinuous focus is tracked by watching it. The contrast scan
++ * remains the fallback for scenes without enough detail or light.
+  */
+ 
+ #include "af.h"
+@@ -103,6 +111,30 @@ int Af::init(IPAContext &context, const ValueNode &tuningData)
+ 		min_, max_);
+ 	position_ = defaultCode_;
+ 
++	/*
++	 * Phase detection: lens codes per pixel of phase difference, signed
++	 * so that position - pdafGain * (phase - pdafOffset) is in focus.
++	 */
++	pdafGain_ = calValid ? tuningData["pdafGain"].get<double>(0.0) : 0.0;
++	pdafEnabled_ = pdafGain_ != 0.0;
++	pdafOffset_ = tuningData["pdafOffset"].get<double>(pdafOffset_);
++	pdafDefaultGain_ = pdafGain_;
++	pdafDefaultOffset_ = pdafOffset_;
++
++	/* The phase scale and zero point depend on the sensor mode. */
++	for (const auto &mode : tuningData["pdafModes"].asList()) {
++		pdafModes_.push_back({
++			Size(mode["width"].get<uint32_t>(0), mode["height"].get<uint32_t>(0)),
++			mode["pdafGain"].get<double>(pdafDefaultGain_),
++			mode["pdafOffset"].get<double>(pdafDefaultOffset_),
++		});
++	}
++	pdafMinConfidence_ = tuningData["pdafMinConfidence"].get<uint32_t>(pdafMinConfidence_);
++	pdafTolerance_ = tuningData["pdafTolerance"].get<double>(pdafTolerance_);
++	pdafRefocus_ = tuningData["pdafRefocus"].get<double>(pdafRefocus_);
++	pdafMaxSteps_ = std::max(1u, tuningData["pdafMaxSteps"].get<uint32_t>(pdafMaxSteps_));
++	pdafRefocusStats_ = std::max(1u, tuningData["pdafRefocusStats"].get<uint32_t>(pdafRefocusStats_));
++
+ 	context.ctrlMap[&controls::AfMode] =
+ 		ControlInfo(controls::AfModeValues, controls::AfModeContinuous);
+ 	context.ctrlMap[&controls::AfTrigger] = ControlInfo(controls::AfTriggerValues);
+@@ -115,22 +147,33 @@ int Af::init(IPAContext &context, const ValueNode &tuningData)
+ 		<< "Autofocus enabled, lens range " << min_ << "-" << max_
+ 		<< ", infinity " << infinityCode_ << ", macro " << macroCode_
+ 		<< ", scan " << scanMin_ << "-" << scanMax_
+-		<< ", climb step " << climbStep_;
++		<< ", climb step " << climbStep_
++		<< (pdafEnabled_ ? ", phase detection" : "");
+ 
+ 	return 0;
+ }
+ 
+ int Af::configure(IPAContext &context,
+-		  [[maybe_unused]] const IPAConfigInfo &configInfo)
++		  const IPAConfigInfo &configInfo)
+ {
+ 	if (!enabled_)
+ 		return 0;
+ 
++	pdafGain_ = pdafDefaultGain_;
++	pdafOffset_ = pdafDefaultOffset_;
++	for (const PdafMode &mode : pdafModes_) {
++		if (mode.size == configInfo.sensorInfo.outputSize) {
++			pdafGain_ = mode.gain;
++			pdafOffset_ = mode.offset;
++		}
++	}
++
+ 	triggerStart_ = false;
+ 	triggerCancel_ = false;
+ 	unstable_ = 0;
+ 	wait_ = 0;
+ 	haveFocus_ = false;
++	pdafStartWait_ = 1;
+ 	afState_ = controls::AfStateIdle;
+ 	phase_ = mode_ == controls::AfModeContinuous ? Phase::Waiting : Phase::Idle;
+ 
+@@ -196,31 +239,69 @@ void Af::process(IPAContext &context,
+ 			afState_ = controls::AfStateIdle;
+ 		} else if (triggerStart_) {
+ 			triggerStart_ = false;
+-			startScan(context);
++			startFocus(context, frameContext.pdaf);
+ 		}
+ 	}
+ 
+ 	metadata.set(controls::AfState, afState_);
+ 	metadata.set(controls::LensPosition, codeToDioptres(position_));
+ 
+-	if (!stats->valid || !stats->focusSamples)
+-		return;
++	const PdafResult &pdaf = frameContext.pdaf;
++	const bool haveStats = stats->valid && stats->focusSamples;
++	double mean = 0.0;
++	double score = 0.0;
+ 
+-	const double mean = static_cast<double>(stats->focusGreenSum) /
+-			    stats->focusSamples;
+-	const double score = static_cast<double>(stats->focusSum) /
+-			     stats->focusSamples / std::max(mean * mean, 1.0);
++	if (haveStats) {
++		mean = static_cast<double>(stats->focusGreenSum) / stats->focusSamples;
++		score = static_cast<double>(stats->focusSum) /
++			stats->focusSamples / std::max(mean * mean, 1.0);
+ 
+-	LOG(IPASoftAf, Debug)
+-		<< "phase " << static_cast<int>(phase_) << " lens " << position_
+-		<< " score " << score << " mean " << mean
+-		<< " samples " << stats->focusSamples;
++		LOG(IPASoftAf, Debug)
++			<< "phase " << static_cast<int>(phase_) << " lens " << position_
++			<< " score " << score << " mean " << mean
++			<< " samples " << stats->focusSamples
++			<< " pdaf " << (pdaf.valid ? pdaf.phase : 0.0f)
++			<< "/" << pdaf.confidence;
++	}
++
++	if (phase_ == Phase::Pdaf || (phase_ == Phase::Focused && pdafUsable(pdaf))) {
++		if (haveStats) {
++			lastScore_ = score;
++			lastMean_ = mean;
++		}
++
++		if (phase_ == Phase::Focused) {
++			pdafMonitor(context, pdaf);
++		} else if (wait_) {
++			wait_--;
++		} else {
++			pdafStep(context, pdaf);
++		}
++		return;
++	}
++	pdafDefocused_ = 0;
++
++	if (!haveStats)
++		return;
+ 
+ 	switch (phase_) {
+ 	case Phase::Idle:
+ 		break;
+ 
+ 	case Phase::Waiting: {
++		/*
++		 * Phase detection doesn't depend on the exposure, don't wait
++		 * for that. The first reading of a session is still from
++		 * before the lens reached its start position though.
++		 */
++		if (pdafUsable(pdaf)) {
++			if (pdafStartWait_)
++				pdafStartWait_--;
++			else
++				startPdaf(context, pdaf);
++			break;
++		}
++
+ 		/*
+ 		 * Wait for exposure and scene to settle before scanning: AGC
+ 		 * convergence alone changes the normalised score enough to
+@@ -267,6 +348,9 @@ void Af::process(IPAContext &context,
+ 		climbStep(context, score);
+ 		break;
+ 
++	case Phase::Pdaf:
++		break;
++
+ 	case Phase::Focused:
+ 		monitor(score, mean);
+ 		if (unstable_ >= rescanStats_) {
+@@ -282,6 +366,128 @@ void Af::process(IPAContext &context,
+ 	lastMean_ = mean;
+ }
+ 
++bool Af::pdafUsable(const PdafResult &pdaf) const
++{
++	return pdafEnabled_ && pdaf.valid && pdaf.confidence >= pdafMinConfidence_;
++}
++
++void Af::startFocus(IPAContext &context, const PdafResult &pdaf)
++{
++	if (pdafUsable(pdaf))
++		startPdaf(context, pdaf);
++	else
++		startScan(context);
++}
++
++void Af::startPdaf(IPAContext &context, const PdafResult &pdaf)
++{
++	pdafSteps_ = 0;
++	pdafMisses_ = 0;
++	phase_ = Phase::Pdaf;
++	afState_ = controls::AfStateScanning;
++
++	pdafStep(context, pdaf);
++}
++
++/*
++ * Move the lens by the measured phase difference until it is within the
++ * tolerance. The phase difference is not quite proportional to the lens
++ * movement far from focus, hence the iterations.
++ */
++void Af::pdafStep(IPAContext &context, const PdafResult &pdaf)
++{
++	if (!pdafUsable(pdaf)) {
++		/* Allow for a frame or two of motion blur after a move. */
++		if (++pdafMisses_ < 3)
++			return;
++
++		LOG(IPASoftAf, Debug) << "Phase detection lost, contrast scan";
++		if (haveFocus_)
++			startClimb(context, lastScore_);
++		else
++			startScan(context);
++		return;
++	}
++	pdafMisses_ = 0;
++
++	const double error = pdaf.phase - pdafOffset_;
++	if (std::abs(error) <= pdafTolerance_) {
++		LOG(IPASoftAf, Debug)
++			<< "Phase detection focused at " << position_ << " after "
++			<< pdafSteps_ << " steps (phase " << pdaf.phase << ")";
++		finishFocus();
++		return;
++	}
++
++	if (pdafSteps_++ >= pdafMaxSteps_) {
++		LOG(IPASoftAf, Debug)
++			<< "Phase detection did not converge (phase " << pdaf.phase
++			<< "), refining by contrast";
++		startClimb(context, lastScore_);
++		return;
++	}
++
++	const int32_t target = std::clamp(
++		static_cast<int32_t>(std::lround(position_ - pdafGain_ * error)),
++		scanMin_, scanMax_);
++
++	LOG(IPASoftAf, Debug)
++		<< "Phase " << pdaf.phase << " (confidence " << pdaf.confidence
++		<< "): lens " << position_ << " -> " << target;
++
++	if (target == position_) {
++		/* At the end of the range, nothing more to do. */
++		finishFocus();
++		return;
++	}
++
++	moveTo(context, target);
++	/*
++	 * The next frame was exposed before the move, and the lens is on its
++	 * way during the one after that.
++	 */
++	wait_ = settleStats_ + 2;
++}
++
++void Af::finishFocus()
++{
++	afState_ = controls::AfStateFocused;
++	phase_ = mode_ == controls::AfModeContinuous ? Phase::Focused : Phase::Idle;
++	needReference_ = true;
++	haveFocus_ = true;
++	unstable_ = 0;
++	pdafDefocused_ = 0;
++}
++
++/*
++ * Continuous AF with phase detection: refocus when the phase difference
++ * shows the subject out of focus for a few frames. Returns false when the
++ * phase difference is not usable, to monitor the contrast instead.
++ */
++bool Af::pdafMonitor(IPAContext &context, const PdafResult &pdaf)
++{
++	if (!pdafUsable(pdaf)) {
++		pdafDefocused_ = 0;
++		return false;
++	}
++
++	if (std::abs(pdaf.phase - pdafOffset_) <= pdafRefocus_) {
++		pdafDefocused_ = 0;
++		/* In focus as far as phase detection can tell: keep the
++		 * contrast reference current. */
++		needReference_ = true;
++		return true;
++	}
++
++	if (++pdafDefocused_ >= pdafRefocusStats_) {
++		LOG(IPASoftAf, Debug)
++			<< "Phase " << pdaf.phase << ": subject out of focus, refocusing";
++		startPdaf(context, pdaf);
++	}
++
++	return true;
++}
++
+ void Af::startScan(IPAContext &context)
+ {
+ 	coarseStep_ = std::max(1, (scanMax_ - scanMin_) / static_cast<int32_t>(coarseSteps_));
+diff --git a/src/ipa/simple/algorithms/af.h b/src/ipa/simple/algorithms/af.h
+index efe6680..1730d05 100644
+--- a/src/ipa/simple/algorithms/af.h
++++ b/src/ipa/simple/algorithms/af.h
+@@ -43,6 +43,7 @@ private:
+ 		Coarse,		/* Coarse sweep over the full lens range */
+ 		Fine,		/* Fine sweep around the coarse peak */
+ 		Climb,		/* Hill-climb from the current position (refocus) */
++		Pdaf,		/* Moving the lens by the sensor's phase difference */
+ 		Focused,	/* Scan finished; monitoring the scene (Continuous) */
+ 	};
+ 
+@@ -55,6 +56,13 @@ private:
+ 	void finishClimb(IPAContext &context);
+ 	void monitor(double score, double mean);
+ 
++	bool pdafUsable(const PdafResult &pdaf) const;
++	void startPdaf(IPAContext &context, const PdafResult &pdaf);
++	void pdafStep(IPAContext &context, const PdafResult &pdaf);
++	void finishFocus();
++	bool pdafMonitor(IPAContext &context, const PdafResult &pdaf);
++	void startFocus(IPAContext &context, const PdafResult &pdaf);
++
+ 	int32_t dioptresToCode(float dioptres) const;
+ 	float codeToDioptres(int32_t code) const;
+ 
+@@ -86,6 +94,26 @@ private:
+ 	float macroDioptres_ = 10.0f;
+ 	int32_t defaultCode_ = 0;
+ 
++	/* Phase detection tuning */
++	bool pdafEnabled_ = false;
++	/* Phase detection scale and zero point for one sensor output size */
++	struct PdafMode {
++		Size size;
++		double gain;
++		double offset;
++	};
++
++	std::vector<PdafMode> pdafModes_;
++	double pdafDefaultGain_ = 0.0;
++	double pdafDefaultOffset_ = 0.0;
++	double pdafGain_ = 0.0;
++	double pdafOffset_ = 0.0;
++	uint32_t pdafMinConfidence_ = 64;
++	double pdafTolerance_ = 0.3;
++	double pdafRefocus_ = 1.0;
++	unsigned int pdafMaxSteps_ = 5;
++	unsigned int pdafRefocusStats_ = 3;
++
+ 	/* Requested state from controls */
+ 	controls::AfModeEnum mode_ = controls::AfModeContinuous;
+ 	bool triggerStart_ = false;
+@@ -97,6 +125,7 @@ private:
+ 	controls::AfStateEnum afState_ = controls::AfStateIdle;
+ 	int32_t position_ = 0;
+ 	unsigned int wait_ = 0;
++	unsigned int pdafStartWait_ = 0;
+ 	std::vector<int32_t> positions_;
+ 	std::vector<double> scores_;
+ 	size_t index_ = 0;
+@@ -117,6 +146,11 @@ private:
+ 	bool climbImproved_ = false;
+ 	unsigned int climbSteps_ = 0;
+ 	std::vector<std::pair<int32_t, double>> climbSamples_;
++
++	/* Phase detection state */
++	unsigned int pdafSteps_ = 0;
++	unsigned int pdafMisses_ = 0;
++	unsigned int pdafDefocused_ = 0;
+ };
+ 
+ } /* namespace ipa::soft::algorithms */

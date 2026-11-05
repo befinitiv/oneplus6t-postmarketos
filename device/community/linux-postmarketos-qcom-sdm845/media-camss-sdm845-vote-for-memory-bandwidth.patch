@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 5 Nov 2026 10:21:48 +0100
+Subject: [PATCH] media: qcom: camss: Vote for memory bandwidth on SDM845
+
+SDM845 has neither an interconnect table in the driver nor interconnects
+in its device tree, so the camera never asks for memory bandwidth and only
+works while something else keeps the memory bus fast.  High rate modes
+(IMX519 full resolution and 4K) then overflow the RDI input once the bus
+slows down: frames stop, VFE IRQ status 1 reports bit 2 and the CSID still
+counts packets without errors.  Generating CPU memory traffic makes the
+same capture work again.
+
+Vote on the configuration path and on both real time paths to memory while
+the camera is powered.
+
+The 1 GB/s comes from the IMX519's peak of 686 Mpixel/s of RAW10 during a
+line, about 860 MB/s, plus headroom.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ drivers/media/platform/qcom/camss/camss.c | 24 +++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
+index 556fedd..c5b64b2 100644
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -1443,6 +1443,28 @@ static const struct camss_subdev_resources csid_res_845[] = {
+ 	}
+ };
+ 
++/*
++ * The fastest sensor on this SoC, the IMX519, peaks at 686 Mpixel/s of RAW10
++ * during a line, about 860 MB/s. Leave some headroom on both real time paths.
++ */
++static const struct resources_icc icc_res_845[] = {
++	{
++		.name = "cam_ahb",
++		.icc_bw_tbl.avg = 38400,
++		.icc_bw_tbl.peak = 76800,
++	},
++	{
++		.name = "cam_hf_0_mnoc",
++		.icc_bw_tbl.avg = 1048576,
++		.icc_bw_tbl.peak = 1048576,
++	},
++	{
++		.name = "cam_hf_1_mnoc",
++		.icc_bw_tbl.avg = 1048576,
++		.icc_bw_tbl.peak = 1048576,
++	},
++};
++
+ static const struct camss_subdev_resources vfe_res_845[] = {
+ 	/* VFE0 */
+ 	{
+@@ -5229,9 +5251,11 @@ static const struct camss_resources sdm845_resources = {
+ 	.csiphy_res = csiphy_res_845,
+ 	.csid_res = csid_res_845,
+ 	.vfe_res = vfe_res_845,
++	.icc_res = icc_res_845,
+ 	.csiphy_num = ARRAY_SIZE(csiphy_res_845),
+ 	.csid_num = ARRAY_SIZE(csid_res_845),
+ 	.vfe_num = ARRAY_SIZE(vfe_res_845),
++	.icc_path_num = ARRAY_SIZE(icc_res_845),
+ };
+ 
+ static const struct camss_resources sm6150_resources = {

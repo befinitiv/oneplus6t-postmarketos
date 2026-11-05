@@ -1,0 +1,107 @@
+From 06eb79ce7e8c7aeffedfb6fe0da43b34bf47a661 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 3 Nov 2026 09:58:09 +0100
+Subject: [PATCH] software_isp: Apply the contrast curve after gamma
+
+The contrast S-curve is applied to linear values, pivoting at 50% linear,
+which ends up at ~73% of the output range after gamma. Raising the
+contrast then squeezes everything brighter than that towards white, so
+bright surfaces lose their gradation and look washed out, while
+mid-tones get darker.
+
+Apply the curve after gamma instead, pivoting around mid-grey, in both
+the GPU shaders and the CPU lookup table.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ src/libcamera/shaders/bayer_1x_packed.frag | 11 ++++++-----
+ src/libcamera/shaders/bayer_unpacked.frag  | 11 ++++++-----
+ src/libcamera/software_isp/debayer_cpu.cpp | 10 ++++++----
+ 3 files changed, 18 insertions(+), 14 deletions(-)
+
+diff --git a/src/libcamera/shaders/bayer_1x_packed.frag b/src/libcamera/shaders/bayer_1x_packed.frag
+index d20d9d6..cab77ba 100644
+--- a/src/libcamera/shaders/bayer_1x_packed.frag
++++ b/src/libcamera/shaders/bayer_1x_packed.frag
+@@ -283,18 +283,19 @@ void main(void)
+ 	/* Colour Correction Matrix */
+ 	rgb = ccm * rgb;
+ 
++	/* Apply gamma after colour correction */
++	rgb = clamp(rgb, 0.0, 1.0);
++	rgb = pow(rgb, vec3(gamma));
++
+ 	/*
+-	 * Contrast
++	 * Contrast, applied after gamma so that the S-curve pivots around
++	 * mid-grey rather than compressing everything above 50% linear.
+ 	 * contrastExp 0..2 contrast to 0..infinity; avoid actual infinity at tan(pi/2)
+ 	 */
+-	rgb = clamp(rgb, 0.0, 1.0);
+ 	rgb.r = apply_contrast(rgb.r);
+ 	rgb.g = apply_contrast(rgb.g);
+ 	rgb.b = apply_contrast(rgb.b);
+ 
+-	/* Apply gamma after colour correction */
+-	rgb = pow(rgb, vec3(gamma));
+-
+ #if defined (SWAP_BLUE)
+ 	gl_FragColor = vec4(rgb.bgr, 1.0);
+ #else
+diff --git a/src/libcamera/shaders/bayer_unpacked.frag b/src/libcamera/shaders/bayer_unpacked.frag
+index 10c5e94..d308dd2 100644
+--- a/src/libcamera/shaders/bayer_unpacked.frag
++++ b/src/libcamera/shaders/bayer_unpacked.frag
+@@ -141,17 +141,18 @@ void main(void) {
+     /* Colour Correction Matrix */
+     rgb = ccm * rgb;
+ 
++    /* Apply gamma after colour correction */
++    rgb = clamp(rgb, 0.0, 1.0);
++    rgb = pow(rgb, vec3(gamma));
++
+     /*
+-     * Contrast
++     * Contrast, applied after gamma so that the S-curve pivots around
++     * mid-grey rather than compressing everything above 50% linear.
+      */
+-    rgb = clamp(rgb, 0.0, 1.0);
+     rgb.r = apply_contrast(rgb.r);
+     rgb.g = apply_contrast(rgb.g);
+     rgb.b = apply_contrast(rgb.b);
+ 
+-    /* Apply gamma after colour correction */
+-    rgb = pow(rgb, vec3(gamma));
+-
+ #if defined (SWAP_BLUE)
+     gl_FragColor = vec4(rgb.bgr, 1.0);
+ #else
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index c84832c..dbe60e4 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -987,14 +987,16 @@ void DebayerCpu::updateGammaTable(const DebayerParams &params)
+ 
+ 	const float divisor = gammaTable_.size() - 1.0;
+ 	for (auto [i, value] : utils::enumerate(gammaTable_)) {
+-		float normalized = i / divisor;
+-		/* Convert 0..2 to 0..infinity; avoid actual inifinity at tan(pi/2) */
+-		/* Apply simple S-curve */
++		float normalized = std::pow(i / divisor, gamma);
++		/*
++		 * Apply a simple S-curve after gamma, so that it pivots around
++		 * mid-grey rather than compressing everything above 50% linear.
++		 */
+ 		if (normalized < 0.5)
+ 			normalized = 0.5 * std::pow(normalized / 0.5, contrastExp);
+ 		else
+ 			normalized = 1.0 - 0.5 * std::pow((1.0 - normalized) / 0.5, contrastExp);
+-		value = UINT8_MAX * std::pow(normalized, gamma);
++		value = UINT8_MAX * normalized;
+ 	}
+ }
+ 
+-- 
+2.56.0
+

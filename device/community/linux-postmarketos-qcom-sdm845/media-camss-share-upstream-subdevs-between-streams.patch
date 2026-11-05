@@ -1,0 +1,236 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 5 Nov 2026 10:21:48 +0100
+Subject: [PATCH] media: qcom: camss: Share sensor, CSIPHY and CSID between
+ streams
+
+One sensor can feed several RDIs at once, e.g. the image on RDI0 and the
+sensor's phase detection data on RDI1. Each video node walked its pipeline
+and called .s_stream() on every upstream subdev, so the second stream to
+start hit the 'already started' WARN in call_s_stream() and the first one
+to stop shut the sensor, CSIPHY and CSID down under the other, leaving its
+write master running into freed buffers (SMMU faults).
+
+Count the streaming video nodes using each subdev, start a subdev for its
+first user only and stop it after its last one. On a start error, undo
+what this start did instead of leaving the upstream subdevs running.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ .../media/platform/qcom/camss/camss-video.c   | 127 ++++++++++++++----
+ drivers/media/platform/qcom/camss/camss.c     |   1 +
+ drivers/media/platform/qcom/camss/camss.h     |  11 ++
+ 3 files changed, 113 insertions(+), 26 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/camss/camss-video.c b/drivers/media/platform/qcom/camss/camss-video.c
+index 831486e..ab3a628 100644
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -240,10 +240,82 @@ static int video_prepare_streaming(struct vb2_queue *q)
+ 	return ret;
+ }
+ 
++static struct camss_stream_user *
++video_stream_user(struct camss *camss, struct media_entity *entity, bool add)
++{
++	struct camss_stream_user *free = NULL;
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(camss->stream_users); i++) {
++		struct camss_stream_user *user = &camss->stream_users[i];
++
++		if (user->entity == entity)
++			return user;
++		if (!user->entity && !free)
++			free = user;
++	}
++
++	if (add && free) {
++		free->entity = entity;
++		free->count = 0;
++	}
++
++	return add ? free : NULL;
++}
++
++/*
++ * Stop the subdevs upstream of @vdev that are not used by another streaming
++ * video node, up to and excluding @last (NULL: all of them).
++ */
++static int video_stop_upstream(struct camss_video *video,
++			       struct media_entity *last)
++{
++	struct camss *camss = video->camss;
++	struct media_entity *entity = &video->vdev.entity;
++	struct camss_stream_user *user;
++	struct v4l2_subdev *subdev;
++	struct media_pad *pad;
++	int ret, err = 0;
++
++	while (1) {
++		pad = &entity->pads[0];
++		if (!(pad->flags & MEDIA_PAD_FL_SINK))
++			break;
++
++		pad = media_pad_remote_pad_first(pad);
++		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
++			break;
++
++		entity = pad->entity;
++		if (entity == last)
++			break;
++
++		user = video_stream_user(camss, entity, false);
++		if (user && user->count > 1) {
++			user->count--;
++			continue;
++		}
++		if (user)
++			user->entity = NULL;
++
++		subdev = media_entity_to_v4l2_subdev(entity);
++		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
++		if (ret && ret != -ENOIOCTLCMD) {
++			dev_err(camss->dev, "Video pipeline stop failed: %d\n",
++				ret);
++			err = ret;
++		}
++	}
++
++	return err;
++}
++
+ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
+ {
+ 	struct camss_video *video = vb2_get_drv_priv(q);
++	struct camss *camss = video->camss;
+ 	struct video_device *vdev = &video->vdev;
++	struct camss_stream_user *user;
+ 	struct media_entity *entity;
+ 	struct media_pad *pad;
+ 	struct v4l2_subdev *subdev;
+@@ -259,6 +331,12 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
+ 	if (ret < 0)
+ 		goto error;
+ 
++	/*
++	 * Several video nodes may stream from one sensor at once, e.g. the
++	 * image and the sensor's phase detection data on different RDIs.
++	 * Start each subdev only for its first user.
++	 */
++	mutex_lock(&camss->stream_lock);
+ 	entity = &vdev->entity;
+ 	while (1) {
+ 		pad = &entity->pads[0];
+@@ -272,13 +350,30 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
+ 		entity = pad->entity;
+ 		subdev = media_entity_to_v4l2_subdev(entity);
+ 
++		user = video_stream_user(camss, entity, true);
++		if (!user) {
++			ret = -ENOMEM;
++			goto error_stop;
++		}
++		if (user->count) {
++			user->count++;
++			continue;
++		}
++
+ 		ret = v4l2_subdev_call(subdev, video, s_stream, 1);
+-		if (ret < 0 && ret != -ENOIOCTLCMD)
+-			goto error;
++		if (ret < 0 && ret != -ENOIOCTLCMD) {
++			user->entity = NULL;
++			goto error_stop;
++		}
++		user->count = 1;
+ 	}
++	mutex_unlock(&camss->stream_lock);
+ 
+ 	return 0;
+ 
++error_stop:
++	video_stop_upstream(video, entity);
++	mutex_unlock(&camss->stream_lock);
+ error:
+ 	video_device_pipeline_stop(vdev);
+ 
+@@ -291,32 +386,12 @@ flush_buffers:
+ static void video_stop_streaming(struct vb2_queue *q)
+ {
+ 	struct camss_video *video = vb2_get_drv_priv(q);
++	struct camss *camss = video->camss;
+ 	struct video_device *vdev = &video->vdev;
+-	struct media_entity *entity;
+-	struct media_pad *pad;
+-	struct v4l2_subdev *subdev;
+-	int ret;
+ 
+-	entity = &vdev->entity;
+-	while (1) {
+-		pad = &entity->pads[0];
+-		if (!(pad->flags & MEDIA_PAD_FL_SINK))
+-			break;
+-
+-		pad = media_pad_remote_pad_first(pad);
+-		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
+-			break;
+-
+-		entity = pad->entity;
+-		subdev = media_entity_to_v4l2_subdev(entity);
+-
+-		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
+-
+-		if (ret) {
+-			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);
+-			return;
+-		}
+-	}
++	mutex_lock(&camss->stream_lock);
++	video_stop_upstream(video, NULL);
++	mutex_unlock(&camss->stream_lock);
+ 
+ 	video_device_pipeline_stop(vdev);
+ 
+diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
+index c5b64b2..870fd8a 100644
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -5003,6 +5003,7 @@ static int camss_probe(struct platform_device *pdev)
+ 	camss->res = of_device_get_match_data(dev);
+ 
+ 	atomic_set(&camss->ref_count, 0);
++	mutex_init(&camss->stream_lock);
+ 	camss->dev = dev;
+ 	platform_set_drvdata(pdev, camss);
+ 
+diff --git a/drivers/media/platform/qcom/camss/camss.h b/drivers/media/platform/qcom/camss/camss.h
+index 6bf7738..13b1629 100644
+--- a/drivers/media/platform/qcom/camss/camss.h
++++ b/drivers/media/platform/qcom/camss/camss.h
+@@ -116,6 +116,8 @@ struct camss_resources {
+ 	const unsigned int vfe_num;
+ };
+ 
++#define CAMSS_MAX_STREAM_USERS 32
++
+ struct camss {
+ 	struct v4l2_device v4l2_dev;
+ 	struct v4l2_async_notifier notifier;
+@@ -127,6 +129,15 @@ struct camss {
+ 	struct vfe_device *vfe;
+ 	void __iomem *csid_wrapper_base;
+ 	atomic_t ref_count;
++	/*
++	 * Number of streaming video nodes using each subdev; the sensor,
++	 * CSIPHY and CSID are shared when one sensor feeds several RDIs.
++	 */
++	struct mutex stream_lock;
++	struct camss_stream_user {
++		struct media_entity *entity;
++		unsigned int count;
++	} stream_users[CAMSS_MAX_STREAM_USERS];
+ 	int genpd_num;
+ 	struct device *genpd;
+ 	struct device_link *genpd_link;

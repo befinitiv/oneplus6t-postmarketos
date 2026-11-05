@@ -1,0 +1,42 @@
+From df05b162b152f52f68796c9247cc3f6b9d73a2ee Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 3 Nov 2026 10:18:39 +0100
+Subject: [PATCH] software_isp: debayer_egl: Gather statistics over the output
+ area
+
+The GPU debayer passes whole input frames to SwStatsCpu, but sets the
+statistics window without the crop offset, as DebayerCpu does, whose
+process() offsets the line pointers itself. When the output is smaller
+than the input, e.g. 1920x1080 from 2328x1748, AGC, AWB and AF then
+measure the top-left corner of the frame instead of what is shown.
+
+Pass the full window, including its offset.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ src/libcamera/software_isp/debayer_egl.cpp | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index aaa42b5..98da136 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -355,10 +355,11 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
+ 	}
+ 
+ 	/*
+-	 * Don't pass x,y from window_ since process() already adjusts for it.
+-	 * But crop the window to 2/3 of its width and height for speedup.
++	 * Unlike DebayerCpu::process(), the GPU path passes whole input frames
++	 * to the statistics, so the window must include the crop offset for
++	 * the statistics to match the output image.
+ 	 */
+-	stats_->setWindow(quadBayer_ ? window_ : Rectangle(window_.size()));
++	stats_->setWindow(window_);
+ 
+ 	inputBufferCount_ = inputCfg.bufferCount;
+ 	outputBufferCount_ = outputCfg.bufferCount;
+-- 
+2.56.0
+

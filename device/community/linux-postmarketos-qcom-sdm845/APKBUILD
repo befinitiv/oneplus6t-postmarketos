@@ -1,0 +1,125 @@
+# Co-Maintainer: Joel Selvaraj <foss@joelselvaraj.com>
+# Stable Linux kernel with patches for SDM845 devices
+# Kernel config based on: arch/arm64/configs/defconfig and sdm845.config
+maintainer="Casey Connolly <kcxt@postmarketos.org>"
+_flavor="postmarketos-qcom-sdm845"
+pkgname=linux-$_flavor
+pkgver=7.1_rc1
+pkgrel=15
+pkgdesc="Mainline Kernel fork for SDM845 devices"
+arch="aarch64"
+_carch="arm64"
+url="https://gitlab.com/sdm845-mainline/linux"
+license="GPL-2.0-only"
+options="
+	!check
+	!strip
+	!tracedeps
+	pmb:cross-native
+	pmb:kconfigcheck-community
+	pmb:kconfigcheck-lockdown
+"
+makedepends="
+	bison
+	clang
+	elfutils-dev
+	findutils
+	flex
+	linux-headers
+	lld
+	llvm
+	openssl-dev
+	pahole
+	perl
+	postmarketos-installkernel
+	python3
+	zstd
+"
+
+_tag="sdm845-7.1-rc1-r0"
+
+# Source
+source="
+	linux-$_tag.tar.gz::https://gitlab.com/sdm845-mainline/linux/-/archive/$_tag/linux-$_tag.tar.gz
+	config-postmarketos-qcom-sdm845.aarch64
+	libbpf-Fix-UAF-in-strset__add_str.patch
+	enable-dynamic-ftrace.patch
+	media-lc898217xc-add-sa3103-variant.patch
+	media-lc898217xc-retry-actuator-init.patch
+	arm64-dts-qcom-fajita-use-the-sa3103-actuators.patch
+	media-imx519-fix-c-phy-pixel-rate.patch
+	media-imx371-imx376-allow-analogue-gain-up-to-16x.patch
+	media-camss-vfe-17x-use-the-write-master-wired-to-each-rdi.patch
+	dt-bindings-media-qcom-sdm845-camss-add-interconnects.patch
+	media-camss-sdm845-vote-for-memory-bandwidth.patch
+	arm64-dts-qcom-sdm845-add-the-camss-interconnects.patch
+	media-camss-share-upstream-subdevs-between-streams.patch
+	media-camss-csid-gen2-route-sensor-streams-to-rdis.patch
+	media-imx519-send-on-chip-phase-detection-data.patch
+	media-imx519-phase-detection-in-binned-modes.patch
+"
+builddir="$srcdir/linux-$_tag"
+
+prepare() {
+	default_prepare
+	cp "$srcdir/config-$_flavor.$CARCH" .config
+}
+
+build() {
+	unset LDFLAGS
+	make ARCH="$_carch" LLVM=1 \
+		KBUILD_BUILD_VERSION="$((pkgrel + 1 ))-$_flavor"
+}
+
+package() {
+	if [ -e "$builddir/arch/$_carch/boot/vmlinuz.efi" ]; then
+		# ZBOOT EFI decompressor for EFI booting
+		install -Dm644 "$builddir/arch/$_carch/boot/vmlinuz.efi" \
+			"$pkgdir/boot/linux.efi"
+
+		# Old GZIP'd kernel image for boot.img compatibility
+		install -Dm644 "$builddir/arch/$_carch/boot/vmlinuz" \
+			"$pkgdir/boot/vmlinuz"
+	else
+		echo "WARNING: CONFIG_ZBOOT not enabled!"
+		install -Dm644 "$builddir/arch/$_carch/boot/Image.gz" \
+			"$pkgdir/boot/vmlinuz"
+	fi
+
+	make modules_install dtbs_install \
+		ARCH="$_carch" \
+		LLVM=1 \
+		INSTALL_PATH="$pkgdir"/boot/ \
+		INSTALL_MOD_PATH="$pkgdir"/usr/ \
+		INSTALL_MOD_STRIP=1 \
+		INSTALL_DTBS_PATH="$pkgdir"/boot/dtbs-tmp
+
+	mkdir -p "$pkgdir"/boot/dtbs/qcom
+	cp -r "$pkgdir"/boot/dtbs-tmp/qcom/sdm8* "$pkgdir"/boot/dtbs/qcom
+	rm -rf "$pkgdir"/boot/dtbs-tmp
+
+	rm -f "$pkgdir"/usr/lib/modules/*/build "$pkgdir"/usr/lib/modules/*/source
+
+	install -D "$builddir"/include/config/kernel.release \
+		"$pkgdir"/usr/share/kernel/$_flavor/kernel.release
+}
+
+sha512sums="
+94da173aaf74dd33ef8ff9015e92759481cd0da5bd8a1e52c8664fd372d48a1155655001ad2e9d26557733c71ae8bc448e4ebdf1372b8f32159907a35f0306a9  linux-sdm845-7.1-rc1-r0.tar.gz
+0da9864ae972e81db443b58e990f62bb84bcd721f073c0b947725a7d7c1e630bde1395fa9108ce8264e6b88a6c92f3f52b551b0cd373e6bde54ea56a13a48e9b  config-postmarketos-qcom-sdm845.aarch64
+e2555390d48cbbdc32a7d3f0c27599ff88f2fe3e786d1d0086caaa5b092cc3edcb6e95e2fb07034edb3793f6dc954da0662c723202eb7e2c4956c99b50919b12  libbpf-Fix-UAF-in-strset__add_str.patch
+e8b595f3e076896dc38f249c8908d58e2e6a858eaa77fe1e680f27db0e76d3d74c0b5dfebb7a4c57d546fee0b0f6eb81a38b20dfd72f985c9d02f28d79a5eceb  enable-dynamic-ftrace.patch
+30a5b5f670be44b1d01ceb116a120c5e59d60d0880cf74b3e53a25542d6ad02411a30093a6f4c35c9f6f2a7dc26a67a47899fd6377738a63b99ecf03e144fba8  media-lc898217xc-add-sa3103-variant.patch
+a9437ebb653c4e2322f9426e9d1ff239fd362079d6f60f9b7050aedee7bf2886d8ab9512941639cf2fc157d9b6bc78575059bca2f97db1171ea7409dc4025484  media-lc898217xc-retry-actuator-init.patch
+0916cd35bdc3ea0da6430898d6ea8d0d46b721dd1a5ac2174dc0ba646f2c8de5214e7e267dd2e203b8d3fa171aa854a9903a064a893f4b3e63a3b0c9546a3ce3  arm64-dts-qcom-fajita-use-the-sa3103-actuators.patch
+704eb794864d2d9f4940a1b04f37417ad6c85dcd1c7a9ccd7ff7724d29c09f75aff179f718e225bc0e89f8546d34cc0538d5947e8b4a31a818ddee6209c03209  media-imx519-fix-c-phy-pixel-rate.patch
+67529ff0c278f0b90b4600fc7daad1d0fd118ea810d480c1baa1350c8b8b5dcc8ed1e1ff34c3a25ef8cc684b5a4db4189684f5b7358e3d0a5b4dc8b693d44a58  media-imx371-imx376-allow-analogue-gain-up-to-16x.patch
+d0c8c168533e0758f46432bc75a2f0196c51651c10a3ec5ded04f4d1998ad52cf8ea2e6397370864e879114903660e54be450296fea6d10ab4d766449d66dcdc  media-camss-vfe-17x-use-the-write-master-wired-to-each-rdi.patch
+ccfecdc5efa6472e7ee158e4421d4af3d135c8576081e9d38332856430c29909fe2188cb84cf437995465e742dc4ca5e7fdfee5bdd66917d14f7fa954a8551a9  dt-bindings-media-qcom-sdm845-camss-add-interconnects.patch
+e30f144ad9cb5e88c29510a27fb582a9f6125ae00fac4074c852e62ac8b1ecd2599961495626c135aa53748c0b090b40d5932c50430384f946f15ffd328698b1  media-camss-sdm845-vote-for-memory-bandwidth.patch
+08a944ca845ef360a51799c8f2a03a1c68ab8b7ebd2eeab67093660afc5184d3fdbc3f123584b9db6abaa6fefdb3b0d4afc15cf3d30088af3abab70b14ad0a92  arm64-dts-qcom-sdm845-add-the-camss-interconnects.patch
+3b6bca4b1f11ea1525159e0e8ea0ef6f34b033d84e2922eac3dc8a391efa696466ac66f0df0fad2d9aae2c4b6ecdc85f99f21ed2172080ed0a9ffb89fd4aa4bf  media-camss-share-upstream-subdevs-between-streams.patch
+7b7a74cf227488dba6ec5f34b6122a8d29446f54ed3fe6191b95b9528bebb08a9783d8cd4b5de22cc8f488402597991296d2a97ae333e9e7f904da28455ca83b  media-camss-csid-gen2-route-sensor-streams-to-rdis.patch
+af50741b48fe5291051f07697f0ec0e880ef8fb08b7b9d0b021033cd4eb6d3e8f44690d052124a6fc4bf0e5e592dc9510db213c7738c1e43ba9ae0532d73c41d  media-imx519-send-on-chip-phase-detection-data.patch
+e2453a5248488542fde9dc915f5369ebd0c6770d143fd5b49ed7c9ea6975a4364824894a86ba03476f282b029a56e826bb3fba4fc1518b828f2d2d8fbc405691  media-imx519-phase-detection-in-binned-modes.patch
+"

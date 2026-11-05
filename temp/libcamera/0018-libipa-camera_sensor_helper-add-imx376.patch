@@ -1,0 +1,45 @@
+From f13e55196509eb3213249f3d14008191fe4c58b1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 3 Nov 2026 10:40:47 +0100
+Subject: [PATCH] libipa: camera_sensor_helper: Add IMX376 helper
+
+Measured on the OnePlus 6T secondary rear camera with raw captures at a
+fixed exposure: codes 256, 384 and 448 give 1.33x, 1.60x and 1.79x, i.e.
+gain = 1024 / (1024 - code). The black level is 64 at 10 bits. Without a
+helper the soft IPA treats gain codes as linear gain.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ src/ipa/libipa/camera_sensor_helper.cpp | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index daec60d..906c335 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -654,6 +654,21 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("imx477", CameraSensorHelperImx477)
+ 
++class CameraSensorHelperImx376 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx376()
++	{
++		/*
++		 * 64 at 10 bits. Measured on a OnePlus 6T: gain = 1024 /
++		 * (1024 - code), the driver limits the code to 480 (1.88x).
++		 */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 0, 1024, -1, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx376", CameraSensorHelperImx376)
++
+ class CameraSensorHelperImx519 : public CameraSensorHelper
+ {
+ public:
+-- 
+2.56.0
+
