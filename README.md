@@ -43,6 +43,10 @@ libcamera:
 - Auto white balance that ignores saturated samples
 - Grid based local tone mapping
 - Fixes to the GPU debayer's statistics and RAW10 handling
+- Correct the IMX376's phase detection pixels, which it sends uncorrected and
+  which otherwise show as a grid of blue dots
+- List the cameras in a fixed order (front, rear main, rear second) instead of
+  the order the sensors happened to probe in
 - Sensor helpers and tuning files for all three sensors
 
 Measured on the rear main camera with `cam` at 1920x1080: phase detection
@@ -52,6 +56,8 @@ about 25 cm away.
 ### Known limitations
 
 - Phase detection is only implemented for the IMX519.
+- In dim light the IMX519's phase detection confidence drops below the
+  threshold and autofocus falls back to the slower contrast search.
 - The phase offsets were measured at about 25 cm on a single target and, for one
   mode, at 1-2 m. The 1920x1080 sensor mode's value is the least certain.
 - In near darkness contrast autofocus can settle on a noise peak, so the lens

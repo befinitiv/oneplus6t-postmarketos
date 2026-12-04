@@ -3,7 +3,7 @@ maintainer="Robert Mader <robert.mader@collabora.com>"
 pkgname=libcamera
 _pkgver=0.7.2
 pkgver=9999$_pkgver
-pkgrel=17
+pkgrel=18
 pkgdesc="Linux camera framework"
 url="https://libcamera.org/"
 arch="all"
@@ -79,6 +79,8 @@ source="https://gitlab.freedesktop.org/camera/libcamera/-/archive/v$_pkgver/libc
 	0019-libipa-camera_sensor_helper-add-imx371.patch
 	0020-pipeline-simple-Capture-sensor-phase-detection-data.patch
 	0021-ipa-simple-af-Use-the-sensor-phase-detection-data.patch
+	0022-pipeline-simple-Register-cameras-in-the-order-of-their-IDs.patch
+	0023-software_isp-Correct-phase-detection-pixels.patch
 	qcam.desktop
 	$_tuning_files
 	"
@@ -214,6 +216,8 @@ b34f3cad11f34cb09b305279679e534369c731b2a2e6e4661856993339b520338bea3748e507f801
 44982df227202b1792ce76a9f88cb169d0cd9ac7f60d12506cfc2ef5e8adfbfbd6052e75b58eaebf84bc18b5219d2d6c2840cd8c3aea9cef050b89ae93d78856  0019-libipa-camera_sensor_helper-add-imx371.patch
 5ad52292e13e52319ff0280e365cd9394f59ec326f36de6e3fc6faeeab8f720f6e8c9637dba5df5be7b2a4a618db73d7b9ca6d26fcb52989f1a2794da6adbe3b  0020-pipeline-simple-Capture-sensor-phase-detection-data.patch
 79b6cf8086602b879f0208954afd094cb019093173a8369e06141dab5b934eedb3e4dc22f2fab718ac6741bc5d5c06a6c508b658638cf0f8e37b3d8627da7b4c  0021-ipa-simple-af-Use-the-sensor-phase-detection-data.patch
+3d3f81471aabf45ba6c7803cd06ccd9cdb3a50a6175fb70060215b96a4de52e8f748b428652f9415c878aa3c57c91c7d3e0cfbeba765ca16ef1cb2ab97050bd5  0022-pipeline-simple-Register-cameras-in-the-order-of-their-IDs.patch
+4a932b1e78b80efa0fdc4a1d6704255c3a416f7aa5016cde8d3528e4ae687b85e1e165f8188579202f8ef94f5de3fc2161dcfe3080c4160d9d28a3eaa1c816f9  0023-software_isp-Correct-phase-detection-pixels.patch
 22167a4eceb6d1b40b0b7c45fdf116c71684f5340de7f767535cb8e160ad9d2ae0f00cb3d461f73a344520a48a4641cf46226841d78bee06bfbfd2a91337f754  qcam.desktop
 2ee566653b17d565d2c0de67cbe6ebad25df5aac6051cad78e6bae52016fa2ca0247e964d735ac776b3e0bd447ead9c4fcb26cd7629228cdba3ceb91b46f378f  hi846.yaml
 4942edd551dcf51630246f71e600c17760d3574d5d45e5530d6cfeefe2c9ab1a812fbe220f8e89d92e19a499c592b2507c801ca4eb74cd15fcecb60bff5c650b  imx355.yaml

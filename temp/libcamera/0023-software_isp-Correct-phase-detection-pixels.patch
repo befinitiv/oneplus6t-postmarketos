@@ -1,0 +1,528 @@
+From 05b2f9cfa6ab84b1d32074107970fcfedb710e5c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 22:22:27 +0100
+Subject: [PATCH 2/2] software_isp: Correct phase detection pixels
+
+The IMX376 sends its phase detection pixels uncorrected: one in eight blue
+pixels, in a fixed pattern repeating every 16 pixels, sees 40-120% more
+light than its neighbours. They show up as a regular grid of blue dots and
+add a blue tint to the statistics.
+
+Add a table of such patterns per sensor model and mode, and replace those
+pixels in the raw frame, in place, with the mean of their nearest
+neighbours of the same colour before statistics and debayering. A mirrored
+readout is detected from the Bayer order. The pixel locations are worked
+out once per configuration; on the GPU path the correction uses the
+mapping for the texture upload when the input cannot be imported. This
+costs about 4 ms per 2592x1940 frame on the OnePlus 6T.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ src/libcamera/software_isp/debayer.h        |   6 +
+ src/libcamera/software_isp/debayer_cpu.cpp  |   3 +
+ src/libcamera/software_isp/debayer_egl.cpp  |  22 +-
+ src/libcamera/software_isp/meson.build      |   1 +
+ src/libcamera/software_isp/pd_pixels.cpp    | 256 ++++++++++++++++++++
+ src/libcamera/software_isp/pd_pixels.h      |  87 +++++++
+ src/libcamera/software_isp/software_isp.cpp |   6 +
+ 7 files changed, 377 insertions(+), 4 deletions(-)
+ create mode 100644 src/libcamera/software_isp/pd_pixels.cpp
+ create mode 100644 src/libcamera/software_isp/pd_pixels.h
+
+diff --git a/src/libcamera/software_isp/debayer.h b/src/libcamera/software_isp/debayer.h
+index 6c52ed0..0f594ae 100644
+--- a/src/libcamera/software_isp/debayer.h
++++ b/src/libcamera/software_isp/debayer.h
+@@ -11,6 +11,7 @@
+ 
+ #pragma once
+ 
++#include <memory>
+ #include <stdint.h>
+ 
+ #include <libcamera/base/log.h>
+@@ -25,6 +26,8 @@
+ #include "libcamera/internal/software_isp/benchmark.h"
+ #include "libcamera/internal/software_isp/debayer_params.h"
+ 
++#include "pd_pixels.h"
++
+ namespace libcamera {
+ 
+ class CameraManager;
+@@ -83,6 +86,9 @@ public:
+ 	Benchmark bench_;
+ 	bool quadBayer_;
+ 
++	/* Phase detection pixel correction, if the sensor needs it */
++	std::unique_ptr<PdPixelCorrection> pdPixels_;
++
+ private:
+ 	virtual Size patternSize(PixelFormat inputFormat) = 0;
+ 
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index dbe60e4..bf605e3 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -1076,6 +1076,9 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 
+ 	std::vector<DmaSyncer> dmaSyncers;
+ 
++	if (pdPixels_)
++		pdPixels_->process(input);
++
+ 	dmaSyncBegin(dmaSyncers, input, output);
+ 
+ 	updateLookupTables(params);
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index e973cb9..618ecc2 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -589,20 +589,32 @@ eGLImage *DebayerEGL::getCachedInputFrameBuffer(FrameBuffer *input, std::optiona
+ 		eglImageInCache_.emplace_back(fd, std::make_unique<eGLImage>(glFormat_, inputConfig_.stride / bytesPerPixel_, height_, inputConfig_.stride, GL_TEXTURE0, 0));
+ 		eglImageIn = eglImageInCache_.back().second.get();
+ 
+-		if (egl_.createInputDMABufTexture2D(*eglImageIn, input->planes()[0].fd.get()) == 0)
++		if (egl_.createInputDMABufTexture2D(*eglImageIn, input->planes()[0].fd.get()) == 0) {
++			if (pdPixels_)
++				pdPixels_->process(input);
+ 			return eglImageIn;
++		}
+ 
+ 		if (eglImageInCache_.size() == 1)
+ 			LOG(Debayer, Info)
+ 				<< "Importing input DMABuf failed, falling back to upload";
+ 	} else if (!eglImageIn->dmabuf_import_failed_) {
++		if (pdPixels_)
++			pdPixels_->process(input);
+ 		egl_.activateBindTexture(*eglImageIn);
+ 		return eglImageIn;
+ 	}
+ 
+-	/* DMA mode fail create/update an existing texture using the slow path */
+-	inDmaSyncer->emplace(input->planes()[0].fd, DmaSyncer::SyncType::Read);
+-	inMapped->emplace(input, MappedFrameBuffer::MapFlag::Read);
++	/*
++	 * DMA mode fail create/update an existing texture using the slow path.
++	 * Phase detection pixels are corrected in the same mapping.
++	 */
++	const bool correct = pdPixels_ && pdPixels_->active();
++	inDmaSyncer->emplace(input->planes()[0].fd,
++			     correct ? DmaSyncer::SyncType::ReadWrite
++				     : DmaSyncer::SyncType::Read);
++	inMapped->emplace(input, correct ? MappedFrameBuffer::MapFlag::ReadWrite
++					 : MappedFrameBuffer::MapFlag::Read);
+ 	if (!inMapped->value().isValid()) {
+ 		LOG(Debayer, Error) << "mmap-ing buffer(s) failed";
+ 		if (cache_miss) {
+@@ -610,6 +622,8 @@ eGLImage *DebayerEGL::getCachedInputFrameBuffer(FrameBuffer *input, std::optiona
+ 		}
+ 		return nullptr;
+ 	}
++	if (correct)
++		pdPixels_->correct(inMapped->value().planes()[0]);
+ 	if (cache_miss)
+ 		egl_.createTexture2D(*eglImageIn, inMapped->value().planes()[0].data());
+ 	else
+diff --git a/src/libcamera/software_isp/meson.build b/src/libcamera/software_isp/meson.build
+index 15f9e40..0e7ba98 100644
+--- a/src/libcamera/software_isp/meson.build
++++ b/src/libcamera/software_isp/meson.build
+@@ -23,6 +23,7 @@ libcamera_internal_sources += files([
+     'benchmark.cpp',
+     'debayer.cpp',
+     'debayer_cpu.cpp',
++    'pd_pixels.cpp',
+     'software_isp.cpp',
+     'swstats_cpu.cpp',
+ ])
+diff --git a/src/libcamera/software_isp/pd_pixels.cpp b/src/libcamera/software_isp/pd_pixels.cpp
+new file mode 100644
+index 0000000..38b9de7
+--- /dev/null
++++ b/src/libcamera/software_isp/pd_pixels.cpp
+@@ -0,0 +1,256 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Phase detection pixel correction
++ */
++
++#include "pd_pixels.h"
++
++#include <libcamera/base/log.h>
++
++#include <libcamera/framebuffer.h>
++#include <libcamera/stream.h>
++#include <libcamera/transform.h>
++
++#include "libcamera/internal/dma_buf_allocator.h"
++#include "libcamera/internal/mapped_framebuffer.h"
++
++/**
++ * \file pd_pixels.h
++ * \brief Phase detection pixel correction
++ */
++
++namespace libcamera {
++
++LOG_DEFINE_CATEGORY(PdPixels)
++
++/**
++ * \class PdPixelCorrection
++ * \brief Replace the phase detection pixels of a raw frame
++ *
++ * Some sensors have phase detection (PDAF) pixels in a fixed pattern and
++ * send them uncorrected. Those pixels are masked on one side, so they see a
++ * different amount of light than their neighbours and show up as a regular
++ * grid of dots. This replaces each of them, in place, with the mean of its
++ * nearest neighbours of the same colour, before statistics and debayering.
++ *
++ * The patterns are given in the sensor's native readout order. A mirrored
++ * readout is detected from the Bayer order of the configured input.
++ */
++
++/*
++ * Pixel positions in one period of the pattern, without flips. None of the
++ * same-colour neighbours of a point (2 pixels away) is a point itself, so the
++ * correction can work in place.
++ */
++const std::vector<PdPixelCorrection::Pattern> PdPixelCorrection::patterns_ = {
++	/*
++	 * IMX376, 2x2 binned mode: one in eight blue pixels, measured on raw
++	 * frames, where they are 40-120% too bright.
++	 */
++	{ "imx376", { 2592, 1940 }, 16,
++	  { { 1, 1 }, { 9, 1 }, { 5, 5 }, { 13, 5 },
++	    { 5, 9 }, { 13, 9 }, { 1, 13 }, { 9, 13 } } },
++};
++
++/**
++ * \brief Construct the correction for a sensor
++ * \param[in] model The sensor model
++ * \param[in] nativeOrder The sensor's Bayer order without flips
++ */
++PdPixelCorrection::PdPixelCorrection(const std::string &model,
++				     BayerFormat::Order nativeOrder)
++	: model_(model), nativeOrder_(nativeOrder), period_(0), stride_(0),
++	  packed_(false), vflip_(false)
++{
++}
++
++/**
++ * \brief Select the pattern for an input configuration
++ * \param[in] inputCfg The raw input configuration
++ * \return True if the input has phase detection pixels to correct
++ */
++bool PdPixelCorrection::configure(const StreamConfiguration &inputCfg)
++{
++	fixes_.clear();
++
++	const BayerFormat format = BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
++	if (format.bitDepth != 10 ||
++	    (format.packing != BayerFormat::Packing::CSI2 &&
++	     format.packing != BayerFormat::Packing::None))
++		return false;
++
++	const Pattern *pattern = nullptr;
++	for (const Pattern &p : patterns_) {
++		if (model_ == p.model && inputCfg.size == p.size) {
++			pattern = &p;
++			break;
++		}
++	}
++	if (!pattern)
++		return false;
++
++	/* A flip mirrors the whole array and changes the Bayer order with it. */
++	const BayerFormat native{ nativeOrder_, 10, BayerFormat::Packing::None };
++	bool found = false, hflip = false;
++	for (Transform t : { Transform::Identity, Transform::HFlip,
++			     Transform::VFlip, Transform::Rot180 }) {
++		if (native.transform(t).order == format.order) {
++			hflip = !!(t & Transform::HFlip);
++			vflip_ = !!(t & Transform::VFlip);
++			found = true;
++			break;
++		}
++	}
++	if (!found)
++		return false;
++
++	period_ = pattern->period;
++	size_ = inputCfg.size;
++	stride_ = inputCfg.stride;
++	packed_ = format.packing == BayerFormat::Packing::CSI2;
++
++	/* Work out where each pixel to fix is once, not for every frame. */
++	const unsigned int width = size_.width;
++	std::vector<std::vector<Fix>> fixes(period_);
++	for (const Point &p : pattern->points) {
++		for (unsigned int nx = p.x; nx < width; nx += period_) {
++			const unsigned int x = hflip ? width - 1 - nx : nx;
++			Fix fix{};
++
++			fix.pixel = locate(x);
++			fix.hasLeft = x >= 2;
++			fix.hasRight = x + 2 < width;
++			if (fix.hasLeft)
++				fix.left = locate(x - 2);
++			if (fix.hasRight)
++				fix.right = locate(x + 2);
++
++			fixes[p.y].push_back(fix);
++		}
++	}
++	fixes_ = std::move(fixes);
++
++	LOG(PdPixels, Info)
++		<< "Correcting " << pattern->points.size()
++		<< " phase detection pixels per " << period_ << "x" << period_
++		<< " pixels" << (hflip ? ", mirrored" : "")
++		<< (vflip_ ? ", flipped" : "");
++
++	return true;
++}
++
++PdPixelCorrection::Location PdPixelCorrection::locate(unsigned int x) const
++{
++	if (!packed_)
++		return { 2 * x, 0, 0 };
++
++	/* CSI-2 packing: four MSB bytes, then one byte with their LSBs */
++	const uint32_t group = (x / 4) * 5;
++	return { group + x % 4, group + 4,
++		 static_cast<uint8_t>((x % 4) * 2) };
++}
++
++template<bool Packed>
++unsigned int PdPixelCorrection::get(const uint8_t *line, const Location &loc)
++{
++	if (!Packed)
++		return line[loc.offset] | (line[loc.offset + 1] << 8);
++
++	return (line[loc.offset] << 2) | ((line[loc.lsbOffset] >> loc.lsbShift) & 3);
++}
++
++template<bool Packed>
++void PdPixelCorrection::set(uint8_t *line, const Location &loc, unsigned int value)
++{
++	if (!Packed) {
++		line[loc.offset] = value & 0xff;
++		line[loc.offset + 1] = value >> 8;
++		return;
++	}
++
++	uint8_t &lsbs = line[loc.lsbOffset];
++	line[loc.offset] = value >> 2;
++	lsbs = (lsbs & ~(3 << loc.lsbShift)) | ((value & 3) << loc.lsbShift);
++}
++
++template<bool Packed>
++void PdPixelCorrection::correct(uint8_t *data)
++{
++	const unsigned int height = size_.height;
++
++	for (unsigned int y = 0; y < height; y++) {
++		/* Row in the unflipped pattern */
++		const unsigned int py = (vflip_ ? height - 1 - y : y) % period_;
++		const std::vector<Fix> &fixes = fixes_[py];
++		if (fixes.empty())
++			continue;
++
++		uint8_t *line = data + y * stride_;
++		const uint8_t *above = y >= 2 ? line - 2 * stride_ : nullptr;
++		const uint8_t *below = y + 2 < height ? line + 2 * stride_ : nullptr;
++
++		for (const Fix &fix : fixes) {
++			unsigned int sum = 0, count = 0;
++
++			if (fix.hasLeft) {
++				sum += get<Packed>(line, fix.left);
++				count++;
++			}
++			if (fix.hasRight) {
++				sum += get<Packed>(line, fix.right);
++				count++;
++			}
++			if (above) {
++				sum += get<Packed>(above, fix.pixel);
++				count++;
++			}
++			if (below) {
++				sum += get<Packed>(below, fix.pixel);
++				count++;
++			}
++
++			set<Packed>(line, fix.pixel, (sum + count / 2) / count);
++		}
++	}
++}
++
++/**
++ * \brief Correct the phase detection pixels of a frame in place
++ * \param[in] input The raw frame
++ */
++void PdPixelCorrection::process(FrameBuffer *input)
++{
++	if (!active())
++		return;
++
++	DmaSyncer syncer(input->planes()[0].fd, DmaSyncer::SyncType::ReadWrite);
++	MappedFrameBuffer mapped(input, MappedFrameBuffer::MapFlag::ReadWrite);
++	if (!mapped.isValid()) {
++		LOG(PdPixels, Error) << "Failed to map the input buffer";
++		return;
++	}
++
++	correct(mapped.planes()[0]);
++}
++
++/**
++ * \brief Correct the phase detection pixels of a mapped frame in place
++ * \param[in] plane The raw frame, mapped for reading and writing
++ */
++void PdPixelCorrection::correct(Span<uint8_t> plane)
++{
++	if (!active())
++		return;
++
++	if (plane.size() < static_cast<size_t>(stride_) * size_.height) {
++		LOG(PdPixels, Error) << "Input buffer too small";
++		return;
++	}
++
++	if (packed_)
++		correct<true>(plane.data());
++	else
++		correct<false>(plane.data());
++}
++
++} /* namespace libcamera */
+diff --git a/src/libcamera/software_isp/pd_pixels.h b/src/libcamera/software_isp/pd_pixels.h
+new file mode 100644
+index 0000000..a7b056b
+--- /dev/null
++++ b/src/libcamera/software_isp/pd_pixels.h
+@@ -0,0 +1,87 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Phase detection pixel correction
++ */
++
++#pragma once
++
++#include <stdint.h>
++#include <string>
++#include <vector>
++
++#include <libcamera/base/span.h>
++
++#include <libcamera/geometry.h>
++
++#include "libcamera/internal/bayer_format.h"
++
++namespace libcamera {
++
++class FrameBuffer;
++struct StreamConfiguration;
++
++class PdPixelCorrection
++{
++public:
++	PdPixelCorrection(const std::string &model, BayerFormat::Order nativeOrder);
++
++	bool configure(const StreamConfiguration &inputCfg);
++	bool active() const { return !fixes_.empty(); }
++	void process(FrameBuffer *input);
++	void correct(Span<uint8_t> plane);
++
++private:
++	struct Point {
++		unsigned int x;
++		unsigned int y;
++	};
++
++	struct Pattern {
++		const char *model;
++		Size size;
++		unsigned int period;
++		std::vector<Point> points;
++	};
++
++	/* Where a pixel is in a line: its byte, and for packed data its LSBs */
++	struct Location {
++		uint32_t offset;
++		uint32_t lsbOffset;
++		uint8_t lsbShift;
++	};
++
++	/* A pixel to correct and its horizontal neighbours of the same colour */
++	struct Fix {
++		Location pixel;
++		Location left;
++		Location right;
++		bool hasLeft;
++		bool hasRight;
++	};
++
++	static const std::vector<Pattern> patterns_;
++
++	Location locate(unsigned int x) const;
++	template<bool Packed>
++	static unsigned int get(const uint8_t *line, const Location &loc);
++	template<bool Packed>
++	static void set(uint8_t *line, const Location &loc, unsigned int value);
++	template<bool Packed>
++	void correct(uint8_t *data);
++
++	std::string model_;
++	BayerFormat::Order nativeOrder_;
++
++	/*
++	 * The pixels to fix in each row of the pattern for the current
++	 * configuration, empty if no pattern applies.
++	 */
++	std::vector<std::vector<Fix>> fixes_;
++	unsigned int period_;
++	Size size_;
++	unsigned int stride_;
++	bool packed_;
++	bool vflip_;
++};
++
++} /* namespace libcamera */
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index 12d6a63..c6fbf2c 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -22,6 +22,7 @@
+ #include <libcamera/controls.h>
+ #include <libcamera/formats.h>
+ #include <libcamera/stream.h>
++#include <libcamera/transform.h>
+ 
+ #include "libcamera/internal/bayer_format.h"
+ #include "libcamera/internal/framebuffer.h"
+@@ -149,6 +150,9 @@ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
+ 	if (!debayer_)
+ 		debayer_ = std::make_unique<DebayerCpu>(std::move(stats), cm);
+ 
++	debayer_->pdPixels_ = std::make_unique<PdPixelCorrection>(
++		sensor->model(), sensor->bayerOrder(Transform::Identity));
++
+ 	debayer_->inputBufferReady.connect(this, &SoftwareIsp::inputReady);
+ 	debayer_->outputBufferReady.connect(this, &SoftwareIsp::outputReady);
+ 
+@@ -317,6 +321,8 @@ int SoftwareIsp::configure(const StreamConfiguration &inputCfg,
+ 	if (ret < 0)
+ 		return ret;
+ 
++	debayer_->pdPixels_->configure(inputCfg);
++
+ 	LOG(SoftwareIsp, Info)
+ 		<< "Input " << inputCfg.size
+ 		<< "-" << BayerFormat::fromPixelFormat(inputCfg.pixelFormat)
+-- 
+2.56.0
+
