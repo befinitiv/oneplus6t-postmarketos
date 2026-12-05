@@ -1,0 +1,76 @@
+Subject: Open the latest capture in the image viewer
+
+The gallery button showed Snapshot's own gallery, which cannot zoom.
+Open the newest picture or video with the system handler instead (an
+image viewer such as Loupe, which can pinch-zoom and browse the other
+captures), and fall back to the gallery if that fails.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+diff --git a/src/widgets/gallery.rs b/src/widgets/gallery.rs
+index 1496c6b..90b882d 100644
+--- a/src/widgets/gallery.rs
++++ b/src/widgets/gallery.rs
+@@ -285,6 +285,20 @@ impl Gallery {
+         }
+     }
+ 
++    /// Open the newest picture or video with the system handler.
++    pub async fn open_latest_with_system(&self) -> anyhow::Result<()> {
++        let Some(item) = self.items().into_iter().next() else {
++            anyhow::bail!("There are no pictures or videos");
++        };
++        let file = item.file();
++        let launcher = gtk::FileLauncher::new(Some(&file));
++        let root = self.root();
++        let window = root.and_downcast_ref::<gtk::Window>();
++        launcher.launch_future(window).await?;
++
++        Ok(())
++    }
++
+     async fn open_with_system(&self) -> anyhow::Result<()> {
+         let imp = self.imp();
+ 
+diff --git a/src/widgets/window.rs b/src/widgets/window.rs
+index 8a3248b..e56d59e 100644
+--- a/src/widgets/window.rs
++++ b/src/widgets/window.rs
+@@ -119,18 +119,26 @@ mod imp {
+             klass.install_action("win.about", None, |window, _, _| {
+                 window.show_about_dialog();
+             });
+-            klass.install_action("win.toggle-gallery", None, |window, _, _| {
+-                let imp = window.imp();
++            klass.install_action_async("win.toggle-gallery", None, async |window, _, _| {
++                let on_camera_page = {
++                    let imp = window.imp();
++                    imp.navigation_view
++                        .visible_page()
++                        .is_some_and(|page| page == *imp.camera_page)
++                };
+ 
+-                if imp
+-                    .navigation_view
+-                    .visible_page()
+-                    .is_some_and(|page| page == *imp.camera_page)
+-                {
+-                    imp.navigation_view.push(&*imp.gallery_page);
+-                    window.imp().gallery.open();
++                if on_camera_page {
++                    // Show the latest capture in the image viewer or video
++                    // player, which can zoom, and fall back to the gallery.
++                    let gallery = (*window.imp().gallery).clone();
++                    if let Err(err) = gallery.open_latest_with_system().await {
++                        log::error!("Could not open the latest capture: {err}");
++                        let imp = window.imp();
++                        imp.navigation_view.push(&*imp.gallery_page);
++                        imp.gallery.open();
++                    }
+                 } else {
+-                    imp.navigation_view.pop();
++                    window.imp().navigation_view.pop();
+                 }
+             });
+             klass.install_action("win.toggle-guidelines", None, |window, _, _| {

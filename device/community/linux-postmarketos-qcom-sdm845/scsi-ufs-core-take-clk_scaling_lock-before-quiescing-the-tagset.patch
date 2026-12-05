@@ -1,0 +1,51 @@
+From: Claude <noreply@anthropic.com>
+Subject: scsi: ufs: core: Take clk_scaling_lock before quiescing the tagset
+
+Device management commands run through blk_execute_rq() on the tagset of
+the logical units while ufshcd_dev_man_lock() holds clk_scaling_lock for
+reading. Clock scaling quiesced that tagset first and then waited for
+clk_scaling_lock for writing, so a device management command already
+holding the lock could never be dispatched, and neither side finished.
+All disk I/O then hung.
+
+Seen on a OnePlus 6T under heavy writes: the exception event handler was
+stuck in ufshcd_enable_auto_bkops() -> blk_execute_rq() while devfreq
+was stuck in ufshcd_devfreq_scale(), with 128 requests queued on the
+root filesystem.
+
+Take clk_scaling_lock first, both in ufshcd_clock_scaling_prepare() and
+in ufshcd_pause_command_processing(). The SCSI command path does not take
+this lock, so quiescing the tagset afterwards still completes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -1380,8 +1380,13 @@
+ 	int ret = 0;
+ 
+ 	mutex_lock(&hba->host->scan_mutex);
+-	blk_mq_quiesce_tagset(&hba->host->tag_set);
++	/*
++	 * Take clk_scaling_lock before quiescing the tagset: device management
++	 * commands hold it for reading while they wait for a request on that
++	 * tagset, which never runs once the tagset is quiesced.
++	 */
+ 	down_write(&hba->clk_scaling_lock);
++	blk_mq_quiesce_tagset(&hba->host->tag_set);
+ 
+ 	if (ufshcd_wait_for_pending_cmds(hba, timeout_us)) {
+ 		ret = -EBUSY;
+@@ -1476,9 +1481,10 @@
+ 	 * clock scaling is in progress
+ 	 */
+ 	mutex_lock(&hba->host->scan_mutex);
+-	blk_mq_quiesce_tagset(&hba->host->tag_set);
+ 	mutex_lock(&hba->wb_mutex);
++	/* See ufshcd_pause_command_processing() for the order. */
+ 	down_write(&hba->clk_scaling_lock);
++	blk_mq_quiesce_tagset(&hba->host->tag_set);
+ 
+ 	if (!hba->clk_scaling.is_allowed ||
+ 	    ufshcd_wait_for_pending_cmds(hba, timeout_us)) {

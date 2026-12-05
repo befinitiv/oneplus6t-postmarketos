@@ -5,7 +5,7 @@ maintainer="Casey Connolly <kcxt@postmarketos.org>"
 _flavor="postmarketos-qcom-sdm845"
 pkgname=linux-$_flavor
 pkgver=7.1_rc1
-pkgrel=15
+pkgrel=16
 pkgdesc="Mainline Kernel fork for SDM845 devices"
 arch="aarch64"
 _carch="arm64"
@@ -57,6 +57,7 @@ source="
 	media-camss-csid-gen2-route-sensor-streams-to-rdis.patch
 	media-imx519-send-on-chip-phase-detection-data.patch
 	media-imx519-phase-detection-in-binned-modes.patch
+	scsi-ufs-core-take-clk_scaling_lock-before-quiescing-the-tagset.patch
 "
 builddir="$srcdir/linux-$_tag"
 
@@ -122,4 +123,5 @@ e30f144ad9cb5e88c29510a27fb582a9f6125ae00fac4074c852e62ac8b1ecd2599961495626c135
 7b7a74cf227488dba6ec5f34b6122a8d29446f54ed3fe6191b95b9528bebb08a9783d8cd4b5de22cc8f488402597991296d2a97ae333e9e7f904da28455ca83b  media-camss-csid-gen2-route-sensor-streams-to-rdis.patch
 af50741b48fe5291051f07697f0ec0e880ef8fb08b7b9d0b021033cd4eb6d3e8f44690d052124a6fc4bf0e5e592dc9510db213c7738c1e43ba9ae0532d73c41d  media-imx519-send-on-chip-phase-detection-data.patch
 e2453a5248488542fde9dc915f5369ebd0c6770d143fd5b49ed7c9ea6975a4364824894a86ba03476f282b029a56e826bb3fba4fc1518b828f2d2d8fbc405691  media-imx519-phase-detection-in-binned-modes.patch
+5777ab9ec037cbd33a0792005c8b77894410c3a5e25dd506143f547265c310f237975aec9a9994a3846c46a14ba5e684dbbc6f8b45cb64e779a5972f7565eb4f  scsi-ufs-core-take-clk_scaling_lock-before-quiescing-the-tagset.patch
 "

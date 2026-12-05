@@ -12,9 +12,10 @@ official postmarketOS project and has not been reviewed upstream.
 
 | Recipe | Version | What it changes |
 |---|---|---|
-| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r15 | Kernel fixes for the cameras and phase detection data capture |
+| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r16 | Kernel fixes for the cameras, phase detection data capture and a storage hang |
 | `temp/libcamera` | 99990.7.2-r19 | Autofocus and image quality in the software ISP, and tuning files |
-| `temp/snapshot` | 51.0-r101 | Snapshot camera app that uses the full field of view and follows rotation |
+| `temp/snapshot` | 51.0-r102 | Snapshot camera app that uses the full field of view, follows rotation and opens captures in the image viewer |
+| `extra-repos/systemd/phosh` | 0.58.0-r1 | Switch apps by swiping left or right along the home bar |
 
 ## Cameras
 
@@ -62,6 +63,8 @@ Snapshot:
 - Keep the viewfinder upright when the screen rotates, and save pictures and
   recordings with the orientation the phone was held in, from the
   accelerometer
+- The gallery button opens the newest picture or recording in the default
+  image viewer (Loupe, with pinch zoom) instead of Snapshot's own gallery
 
 Measured on the rear main camera with `cam` at 1920x1080: phase detection
 focuses in about 0.6 s from the start of a session, in one lens move on a target
@@ -92,6 +95,29 @@ about 25 cm away.
 - The colour matrices come from another sensor (IMX363), not a calibration. The
   front camera uses them at reduced strength, chosen by eye in one light.
 
+## Storage
+
+The kernel takes the UFS `clk_scaling_lock` before it quiesces the request
+queues. Without this, UFS clock scaling can deadlock with a device management
+command under heavy storage load (for example a large `apk` install), and every
+process that touches storage hangs until a reboot.
+
+The fix runs on the phone but has not been stress tested with clock scaling
+enabled yet. Until then, clock scaling can be turned off as a workaround with a
+tmpfiles rule:
+
+```
+w /sys/bus/platform/devices/1d84000.ufshc/clkscale_enable - - - - 0
+```
+
+## Phosh
+
+A horizontal swipe of at least 80 px along the home bar at the bottom of the
+screen switches apps: to the right for the previous app, to the left for the
+next. Dragging up still opens the overview. Install the `phosh-systemd`
+subpackage together with `phosh`, otherwise the session has no shell unit and
+login hangs at the spinner.
+
 ## Building
 
 With [pmbootstrap](https://docs.postmarketos.org/pmbootstrap/), copy a recipe
@@ -101,6 +127,7 @@ over the same folder in your pmaports checkout, then build it:
 pmbootstrap build linux-postmarketos-qcom-sdm845
 pmbootstrap build libcamera
 pmbootstrap build snapshot
+pmbootstrap build phosh
 ```
 
 Installing the kernel flashes the boot partition, so make sure you can recover
@@ -112,4 +139,4 @@ so a newer upstream package will replace them.
 Each package keeps its project's licence: the Linux kernel is GPL-2.0-only and
 libcamera is LGPL-2.1-or-later and GPL-2.0-or-later, and libcamera's tuning files
 are CC0-1.0. The recipes come from pmaports. Snapshot is GPL-3.0-or-later, and its recipe comes
-from Alpine aports.
+from Alpine aports. Phosh is GPL-3.0-only.
