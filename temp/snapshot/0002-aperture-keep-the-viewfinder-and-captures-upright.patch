@@ -1,0 +1,485 @@
+Subject: aperture: Keep the viewfinder and captures upright when rotated
+
+Snapshot has no rotation handling: when the compositor turns the display,
+the viewfinder turns with it, and captures carry only the camera's
+mounting, so pictures taken sideways come out on their side.
+
+Follow the device orientation from iio-sensor-proxy. Turn the viewfinder
+back by the display rotation (worked out from the device orientation, the
+window shape and the rotation lock), so the preview stays fixed to the
+camera. Add the device rotation to the EXIF orientation of pictures and to
+the image-orientation tag of recordings.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+diff --git a/aperture/src/viewfinder.rs b/aperture/src/viewfinder.rs
+index 7209cb5..2787d3b 100644
+--- a/aperture/src/viewfinder.rs
++++ b/aperture/src/viewfinder.rs
+@@ -1,12 +1,14 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ use std::path::Path;
+ use std::path::PathBuf;
++use std::sync::Arc;
+ use std::sync::LazyLock;
++use std::sync::atomic::{AtomicU32, Ordering};
+ 
+ use gst::prelude::*;
+ use gtk::prelude::*;
+ use gtk::subclass::prelude::*;
+-use gtk::{gdk, gio, glib, graphene};
++use gtk::{gdk, gio, glib, graphene, gsk};
+ 
+ use crate::VideoFormat;
+ use crate::ViewfinderState;
+@@ -68,6 +70,21 @@ mod imp {
+         pub is_taking_picture: Cell<bool>,
+         pub is_front_camera: Cell<bool>,
+ 
++        /// How far the device is turned clockwise from its natural (portrait)
++        /// orientation, in degrees, as the accelerometer reports it.
++        pub device_rotation: Cell<u32>,
++        /// How far the compositor has turned the display for the current
++        /// device orientation, in degrees.
++        pub display_rotation: Cell<u32>,
++        pub sensor_proxy: RefCell<Option<gio::DBusProxy>>,
++        pub lock_settings: OnceCell<Option<gio::Settings>>,
++        /// Rotation to add to the camera's orientation in the picture being
++        /// taken, latched when the shutter is pressed.
++        pub picture_rotation: Cell<u32>,
++        /// Rotation to add to the camera's orientation in recordings, latched
++        /// when a recording starts. Read on the streaming thread.
++        pub video_rotation: Arc<AtomicU32>,
++
+         pub timeout_handler: RefCell<Option<glib::SourceId>>,
+ 
+         pub picture: gtk::Picture,
+@@ -216,9 +233,7 @@ mod imp {
+         type Type = super::Viewfinder;
+         type ParentType = gtk::Widget;
+ 
+-        fn class_init(klass: &mut Self::Class) {
+-            klass.set_layout_manager_type::<gtk::BinLayout>();
+-        }
++        fn class_init(_klass: &mut Self::Class) {}
+     }
+ 
+     #[glib::derived_properties]
+@@ -316,6 +331,42 @@ mod imp {
+                 .expect("Missing GStreamer Base Plug-ins");
+             camerabin.set_property("video-filter", &videoconvert_video);
+ 
++            // Recordings carry the camera's mounting as an image-orientation
++            // tag. Add how the device was held when the recording started.
++            let video_rotation = self.video_rotation.clone();
++            videoconvert_video
++                .static_pad("src")
++                .unwrap()
++                .add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
++                    let extra = video_rotation.load(Ordering::Relaxed);
++                    if extra == 0 {
++                        return gst::PadProbeReturn::Ok;
++                    }
++                    let Some(gst::PadProbeData::Event(event)) = &info.data else {
++                        return gst::PadProbeReturn::Ok;
++                    };
++                    let gst::EventView::Tag(tag) = event.view() else {
++                        return gst::PadProbeReturn::Ok;
++                    };
++                    let tags = tag.tag();
++                    let Some(rotation) = tags
++                        .get::<gst::tags::ImageOrientation>()
++                        .and_then(|value| super::rotation_from_tag(value.get()))
++                    else {
++                        return gst::PadProbeReturn::Ok;
++                    };
++
++                    let mut tags = tags.to_owned();
++                    let orientation = format!("rotate-{}", (rotation + extra) % 360);
++                    tags.make_mut().add::<gst::tags::ImageOrientation>(
++                        &orientation.as_str(),
++                        gst::TagMergeMode::Replace,
++                    );
++                    info.data = Some(gst::PadProbeData::Event(gst::event::Tag::new(tags)));
++
++                    gst::PadProbeReturn::Ok
++                });
++
+             let caps_video = gst_video::video_make_raw_caps(&[
+                 gst_video::VideoFormat::I420,
+                 gst_video::VideoFormat::Nv12,
+@@ -393,9 +444,21 @@ mod imp {
+             ));
+ 
+             obj.setup_recording();
++            obj.setup_orientation();
+         }
+ 
+         fn dispose(&self) {
++            if let Some(proxy) = self.sensor_proxy.take() {
++                proxy.call(
++                    "ReleaseAccelerometer",
++                    None,
++                    gio::DBusCallFlags::NONE,
++                    -1,
++                    gio::Cancellable::NONE,
++                    |_| {},
++                );
++            }
++
+             if self.is_recording_video.borrow().is_some()
+                 && let Err(err) = self.obj().stop_recording()
+             {
+@@ -445,6 +508,39 @@ mod imp {
+             self.parent_unrealize();
+         }
+ 
++        fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
++            // The picture is turned a quarter for a rotated display.
++            let orientation = if self.display_rotation.get() % 180 == 90 {
++                match orientation {
++                    gtk::Orientation::Horizontal => gtk::Orientation::Vertical,
++                    _ => gtk::Orientation::Horizontal,
++                }
++            } else {
++                orientation
++            };
++            let (min, nat, _, _) = self.offload.measure(orientation, for_size);
++            (min, nat, -1, -1)
++        }
++
++        fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
++            let rotation = self.obj().update_display_rotation();
++
++            // Undo the compositor's rotation, so the picture stays fixed to the
++            // device and the camera, like a window onto the scene.
++            let (w, h) = (width as f32, height as f32);
++            let centre = graphene::Point::new(w / 2.0, h / 2.0);
++            let transform = gsk::Transform::new()
++                .translate(&centre)
++                .rotate(rotation as f32);
++            if rotation % 180 == 90 {
++                let transform = transform.translate(&graphene::Point::new(-h / 2.0, -w / 2.0));
++                self.offload.allocate(height, width, -1, Some(transform));
++            } else {
++                let transform = transform.translate(&graphene::Point::new(-w / 2.0, -h / 2.0));
++                self.offload.allocate(width, height, -1, Some(transform));
++            }
++        }
++
+         fn snapshot(&self, snapshot: &gtk::Snapshot) {
+             if self.is_front_camera.get() {
+                 let w = self.obj().width() as f32;
+@@ -566,7 +662,12 @@ impl Viewfinder {
+     pub fn aspect_ratio(&self) -> f64 {
+         let imp = self.imp();
+         if let Some(paintable) = imp.picture.paintable() {
+-            paintable.intrinsic_aspect_ratio()
++            let ratio = paintable.intrinsic_aspect_ratio();
++            if imp.display_rotation.get() % 180 == 90 && ratio > 0.0 {
++                1.0 / ratio
++            } else {
++                ratio
++            }
+         } else {
+             0.0
+         }
+@@ -604,6 +705,7 @@ impl Viewfinder {
+ 
+         // Set after we cannot fail anymore.
+         imp.is_taking_picture.set(true);
++        imp.picture_rotation.set(self.capture_rotation());
+ 
+         self.set_tags();
+ 
+@@ -646,6 +748,9 @@ impl Viewfinder {
+             self.notify_is_recording();
+         };
+ 
++        imp.video_rotation
++            .store(self.capture_rotation(), Ordering::Relaxed);
++
+         let camerabin = imp.camerabin();
+         camerabin.set_property_from_str("mode", "mode-video");
+         camerabin.set_property("location", location.as_ref().display().to_string());
+@@ -823,6 +928,14 @@ impl Viewfinder {
+     fn on_image_done(&self, file: &gio::File) {
+         self.imp().is_taking_picture.set(false);
+ 
++        let extra = self.imp().picture_rotation.get();
++        if extra != 0
++            && let Some(path) = file.path()
++            && let Err(err) = rotate_exif_orientation(&path, extra)
++        {
++            log::error!("Could not set the picture orientation: {err}");
++        }
++
+         self.emit_picture_done(Some(file));
+     }
+ 
+@@ -1198,6 +1311,155 @@ impl Viewfinder {
+         Ok(wrappercamerabinsrc)
+     }
+ 
++    /// Follow the device orientation from iio-sensor-proxy.
++    fn setup_orientation(&self) {
++        gio::DBusProxy::for_bus(
++            gio::BusType::System,
++            gio::DBusProxyFlags::NONE,
++            None,
++            "net.hadess.SensorProxy",
++            "/net/hadess/SensorProxy",
++            "net.hadess.SensorProxy",
++            gio::Cancellable::NONE,
++            glib::clone!(
++                #[weak(rename_to = obj)]
++                self,
++                move |res| {
++                    let proxy = match res {
++                        Ok(proxy) => proxy,
++                        Err(err) => {
++                            log::debug!("No orientation sensor: {err}");
++                            return;
++                        }
++                    };
++                    let has_accel = proxy
++                        .cached_property("HasAccelerometer")
++                        .and_then(|v| v.get::<bool>())
++                        .unwrap_or(false);
++                    if !has_accel {
++                        log::debug!("No accelerometer");
++                        return;
++                    }
++
++                    proxy.call(
++                        "ClaimAccelerometer",
++                        None,
++                        gio::DBusCallFlags::NONE,
++                        -1,
++                        gio::Cancellable::NONE,
++                        |res| {
++                            if let Err(err) = res {
++                                log::error!("Could not claim the accelerometer: {err}");
++                            }
++                        },
++                    );
++                    proxy.connect_local(
++                        "g-properties-changed",
++                        false,
++                        glib::clone!(
++                            #[weak]
++                            obj,
++                            #[upgrade_or]
++                            None,
++                            move |_| {
++                                obj.update_device_rotation();
++                                None
++                            }
++                        ),
++                    );
++                    obj.imp().sensor_proxy.replace(Some(proxy));
++                    obj.update_device_rotation();
++                }
++            ),
++        );
++    }
++
++    fn update_device_rotation(&self) {
++        let imp = self.imp();
++        let Some(proxy) = imp.sensor_proxy.borrow().clone() else {
++            return;
++        };
++        let orientation = proxy
++            .cached_property("AccelerometerOrientation")
++            .and_then(|v| v.get::<String>());
++        let rotation = match orientation.as_deref() {
++            Some("left-up") => 90,
++            Some("bottom-up") => 180,
++            Some("right-up") => 270,
++            Some("normal") => 0,
++            // "undefined", lying flat: keep the last orientation
++            _ => return,
++        };
++        if imp.device_rotation.replace(rotation) != rotation {
++            log::debug!("Device rotation {rotation}");
++            self.queue_allocate();
++        }
++    }
++
++    fn orientation_locked(&self) -> bool {
++        self.imp()
++            .lock_settings
++            .get_or_init(|| {
++                const SCHEMA: &str = "org.gnome.settings-daemon.peripherals.touchscreen";
++                gio::SettingsSchemaSource::default()
++                    .and_then(|source| source.lookup(SCHEMA, true))
++                    .filter(|schema| schema.has_key("orientation-lock"))
++                    .map(|_| gio::Settings::new(SCHEMA))
++            })
++            .as_ref()
++            .is_some_and(|settings| settings.boolean("orientation-lock"))
++    }
++
++    /// Work out how far the compositor has turned the display: it follows
++    /// the device orientation unless rotation is locked, which the shape of
++    /// the window tells for landscape.
++    fn update_display_rotation(&self) -> u32 {
++        let imp = self.imp();
++        let device = imp.device_rotation.get();
++        let last = imp.display_rotation.get();
++        let landscape = self
++            .root()
++            .map(|root| root.width() > root.height())
++            .unwrap_or(false);
++
++        let rotation = if landscape {
++            if device % 180 == 90 {
++                device
++            } else if last % 180 == 90 {
++                last
++            } else {
++                90
++            }
++        } else if device == 180 && !self.orientation_locked() {
++            180
++        } else if device == 0 {
++            0
++        } else if last % 180 == 0 {
++            last
++        } else {
++            0
++        };
++
++        if imp.display_rotation.replace(rotation) != rotation {
++            log::debug!("Display rotation {rotation}");
++        }
++        rotation
++    }
++
++    /// Rotation to add to the camera's mounting in captures, so they come out
++    /// upright for the way the device is held. A front camera faces the
++    /// other way, so the device turning clockwise turns its image the other
++    /// way round.
++    fn capture_rotation(&self) -> u32 {
++        let imp = self.imp();
++        let device = imp.device_rotation.get();
++        if imp.is_front_camera.get() {
++            (360 - device) % 360
++        } else {
++            device
++        }
++    }
++
+     fn setup_camera_element(&self, camera: &crate::Camera) -> Result<(), glib::BoolError> {
+         let imp = self.imp();
+ 
+@@ -1282,3 +1544,108 @@ fn create_qrcode_bin() -> Result<gst::Element, glib::BoolError> {
+ 
+     Ok(bin.upcast())
+ }
++
++/// Clockwise rotation of a GStreamer image-orientation tag, without flips.
++fn rotation_from_tag(tag: &str) -> Option<u32> {
++    match tag {
++        "rotate-0" => Some(0),
++        "rotate-90" => Some(90),
++        "rotate-180" => Some(180),
++        "rotate-270" => Some(270),
++        _ => None,
++    }
++}
++
++/// Add a clockwise rotation to the EXIF orientation of a JPEG, in place.
++fn rotate_exif_orientation(path: &Path, extra: u32) -> std::io::Result<()> {
++    use std::io::{Error, Read, Seek, SeekFrom, Write};
++
++    let mut file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
++    let mut head = vec![0u8; 128 * 1024];
++    let len = file.read(&mut head)?;
++    head.truncate(len);
++
++    let offset = exif_orientation_offset(&head)
++        .ok_or_else(|| Error::other("no EXIF orientation"))?;
++    let (pos, big_endian) = offset;
++    let value = if big_endian {
++        u16::from_be_bytes([head[pos], head[pos + 1]])
++    } else {
++        u16::from_le_bytes([head[pos], head[pos + 1]])
++    };
++    let rotation = match value {
++        1 => 0,
++        6 => 90,
++        3 => 180,
++        8 => 270,
++        _ => return Err(Error::other(format!("mirrored EXIF orientation {value}"))),
++    };
++    let value: u16 = match (rotation + extra) % 360 {
++        0 => 1,
++        90 => 6,
++        180 => 3,
++        _ => 8,
++    };
++    let bytes = if big_endian {
++        value.to_be_bytes()
++    } else {
++        value.to_le_bytes()
++    };
++
++    file.seek(SeekFrom::Start(pos as u64))?;
++    file.write_all(&bytes)?;
++    Ok(())
++}
++
++/// Find the Orientation value of a JPEG's EXIF data: its offset in the file
++/// and whether the EXIF data is big endian.
++fn exif_orientation_offset(data: &[u8]) -> Option<(usize, bool)> {
++    let u16_at = |pos: usize, be: bool| -> Option<u16> {
++        let b = data.get(pos..pos + 2)?;
++        Some(if be {
++            u16::from_be_bytes([b[0], b[1]])
++        } else {
++            u16::from_le_bytes([b[0], b[1]])
++        })
++    };
++    let u32_at = |pos: usize, be: bool| -> Option<u32> {
++        let b = data.get(pos..pos + 4)?;
++        Some(if be {
++            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
++        } else {
++            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
++        })
++    };
++
++    if data.get(0..2)? != [0xff, 0xd8] {
++        return None;
++    }
++    let mut pos = 2;
++    while data.get(pos)? == &0xff {
++        let marker = *data.get(pos + 1)?;
++        let len = u16_at(pos + 2, true)? as usize;
++        if marker == 0xda {
++            return None;
++        }
++        if marker == 0xe1 && data.get(pos + 4..pos + 10)? == b"Exif\0\0" {
++            let tiff = pos + 10;
++            let be = match data.get(tiff..tiff + 2)? {
++                b"MM" => true,
++                b"II" => false,
++                _ => return None,
++            };
++            let ifd = tiff + u32_at(tiff + 4, be)? as usize;
++            let count = u16_at(ifd, be)? as usize;
++            for i in 0..count {
++                let entry = ifd + 2 + 12 * i;
++                // Orientation, SHORT, one value
++                if u16_at(entry, be)? == 0x0112 && u16_at(entry + 2, be)? == 3 {
++                    return Some((entry + 8, be));
++                }
++            }
++            return None;
++        }
++        pos += 2 + len;
++    }
++    None
++}

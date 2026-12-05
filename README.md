@@ -14,7 +14,7 @@ official postmarketOS project and has not been reviewed upstream.
 |---|---|---|
 | `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r15 | Kernel fixes for the cameras and phase detection data capture |
 | `temp/libcamera` | 99990.7.2-r19 | Autofocus and image quality in the software ISP, and tuning files |
-| `temp/snapshot` | 51.0-r100 | Snapshot camera app that uses the full field of view |
+| `temp/snapshot` | 51.0-r101 | Snapshot camera app that uses the full field of view and follows rotation |
 
 ## Cameras
 
@@ -59,6 +59,9 @@ libcamera:
 Snapshot:
 
 - Prefer the largest 4:3 mode up to 1748 lines over 1080p
+- Keep the viewfinder upright when the screen rotates, and save pictures and
+  recordings with the orientation the phone was held in, from the
+  accelerometer
 
 Measured on the rear main camera with `cam` at 1920x1080: phase detection
 focuses in about 0.6 s from the start of a session, in one lens move on a target
@@ -80,6 +83,10 @@ about 25 cm away.
 - The `sa,sa3103` compatible string has no registered vendor prefix.
 - The patched Snapshot also records video at 2320x1748, in 4:3, not 16:9
   1080p. The rear second camera uses 2048x1536.
+- The screen rotation is inferred from the accelerometer, the window shape and
+  the rotation lock, because phosh does not report it. Turning the phone
+  upside down with rotation unlocked is untested, and so are recordings in
+  landscape.
 - The full 4656x3496 resolution works with GStreamer's `libcamerasrc` at
   10 fps, but Snapshot does not use it.
 - The colour matrices come from another sensor (IMX363), not a calibration. The
