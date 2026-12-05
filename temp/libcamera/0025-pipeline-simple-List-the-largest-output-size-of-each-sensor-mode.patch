@@ -1,0 +1,96 @@
+From ae369aa94d2995f4b8ff2ec6587adaa803d4fbf7 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 22:57:03 +0100
+Subject: [PATCH 2/2] pipeline: simple: List the largest output size of each
+ sensor mode
+
+Applications that pick from StreamFormats::sizes(), such as PipeWire,
+only see the common sizes that fit the merged output range. The largest
+size of a sensor mode is usually not one of them, so a camera's binned
+full field of view (2320x1748 from a 2328x1748 IMX519 mode) or its full
+resolution could not be selected.
+
+Add each sensor configuration's largest output size to the formats,
+and let StreamFormats::sizes() generate sizes from several ranges: the
+common sizes contained in any of them and the largest size of each.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ src/libcamera/pipeline/simple/simple.cpp | 17 ++++++++++++++
+ src/libcamera/stream.cpp                 | 28 +++++++++++++++---------
+ 2 files changed, 35 insertions(+), 10 deletions(-)
+
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 94ca902..0f04e89 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1818,6 +1818,23 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, Span<const StreamRo
+ 	setUpFormatSizes(processedFormats);
+ 	setUpFormatSizes(rawFormats);
+ 
++	/*
++	 * List the largest output size of each sensor configuration too. It is
++	 * usually the largest size with the field of view of that sensor mode,
++	 * such as a binned full sensor mode, and not one of the common sizes
++	 * generated from the merged range.
++	 */
++	for (const SimpleCameraData::Configuration &cfg : data->configs_) {
++		for (PixelFormat format : cfg.outputFormats) {
++			std::vector<SizeRange> &sizes = processedFormats[format];
++			const Size &max = cfg.outputSizes.max;
++
++			if (std::none_of(sizes.begin(), sizes.end(),
++					 [&](const SizeRange &range) { return range.max == max; }))
++				sizes.emplace_back(max);
++		}
++	}
++
+ 	/*
+ 	 * Create the stream configurations. Take the first entry in the formats
+ 	 * map as the default, for lack of a better option.
+diff --git a/src/libcamera/stream.cpp b/src/libcamera/stream.cpp
+index be0c80c..9af8373 100644
+--- a/src/libcamera/stream.cpp
++++ b/src/libcamera/stream.cpp
+@@ -209,19 +209,27 @@ std::vector<Size> StreamFormats::sizes(const PixelFormat &pixelformat) const
+ 		sizes.emplace_back(range.min);
+ 	}
+ 
+-	/* If discrete not possible generate from range. */
++	/*
++	 * If discrete not possible generate from the ranges: the common sizes
++	 * they contain, and the largest size of each, which is often not a
++	 * common one (such as the full resolution of a sensor mode).
++	 */
+ 	if (!discrete) {
+-		if (ranges.size() != 1) {
+-			LOG(Stream, Error) << "Range format is ambiguous";
+-			return {};
+-		}
+-
+-		const SizeRange &limit = ranges.front();
+ 		sizes.clear();
+ 
+-		for (const Size &size : rangeDiscreteSizes)
+-			if (limit.contains(size))
+-				sizes.push_back(size);
++		for (const Size &size : rangeDiscreteSizes) {
++			for (const SizeRange &limit : ranges) {
++				if (limit.contains(size)) {
++					sizes.push_back(size);
++					break;
++				}
++			}
++		}
++
++		for (const SizeRange &limit : ranges) {
++			if (std::find(sizes.begin(), sizes.end(), limit.max) == sizes.end())
++				sizes.push_back(limit.max);
++		}
+ 	}
+ 
+ 	std::sort(sizes.begin(), sizes.end());
+-- 
+2.56.0
+

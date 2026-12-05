@@ -1,0 +1,125 @@
+From c06b4dd751e11227fdc517dfe2f81bb7723050d8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 22:53:11 +0100
+Subject: [PATCH 1/2] software_isp: debayer_egl: Centre the crop of scaled
+ output
+
+The GPU debayer scales the input to cover the output size and crops what
+does not fit, but the projection anchored the scaled image at a corner,
+so the whole excess was cut from one side: 1920x1080 from a 2328x1748
+input lost a quarter of the height on one edge only. The statistics
+window was a centred crop of the output size in input pixels, so it
+did not match the visible image either.
+
+Translate the image so that its centre lands on the centre of the output,
+and make the statistics window the visible part of the input.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ src/libcamera/software_isp/debayer_egl.cpp | 49 +++++++++++++++++-----
+ src/libcamera/software_isp/debayer_egl.h   |  1 +
+ 2 files changed, 40 insertions(+), 10 deletions(-)
+
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index 618ecc2..a51d375 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -10,6 +10,7 @@
+ #include "debayer_egl.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <assert.h>
+ #include <memory>
+ #include <stdlib.h>
+@@ -349,12 +350,25 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
+ 	if (quadBayer_) {
+ 		window_ = quadBayerStatsWindow(inputCfg.size, outputCfg.size);
+ 	} else {
+-		window_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
++		/*
++		 * The input is scaled to cover the output and the excess is
++		 * cropped equally on both sides, see setShaderVariableValues().
++		 * The window is the visible part, in input pixels.
++		 */
++		const float scale = outputScale();
++		const unsigned int width =
++			std::min<unsigned int>(std::ceil(outputCfg.size.width / scale),
++					       inputCfg.size.width);
++		const unsigned int height =
++			std::min<unsigned int>(std::ceil(outputCfg.size.height / scale),
++					       inputCfg.size.height);
++
++		window_.x = ((inputCfg.size.width - width) / 2) &
+ 			    ~(inputConfig_.patternSize.width - 1);
+-		window_.y = ((inputCfg.size.height - outputCfg.size.height) / 2) &
++		window_.y = ((inputCfg.size.height - height) / 2) &
+ 			    ~(inputConfig_.patternSize.height - 1);
+-		window_.width = outputCfg.size.width;
+-		window_.height = outputCfg.size.height;
++		window_.width = width;
++		window_.height = height;
+ 	}
+ 
+ 	/*
+@@ -431,16 +445,21 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+ 	 * the input size. Keep the aspect ratio and prefer cropping over black
+ 	 * bars.
+ 	 */
+-	GLfloat scale = quadBayer_
+-				? 1.0f
+-				: std::max((GLfloat)outputSize_.width / nativeOutputSize_.width,
+-					   (GLfloat)outputSize_.height / nativeOutputSize_.height);
+-	GLfloat trans = -(1.0f - scale);
++	GLfloat scale = quadBayer_ ? 1.0f : outputScale();
++	/*
++	 * The viewport is the input size, anchored at the output's origin.
++	 * Translate the scaled image so that its centre lands on the centre
++	 * of the output, cropping the excess equally on both sides.
++	 */
++	GLfloat transX = quadBayer_ ? scale - 1.0f
++				    : (GLfloat)outputSize_.width / width_ - 1.0f;
++	GLfloat transY = quadBayer_ ? scale - 1.0f
++				    : (GLfloat)outputSize_.height / height_ - 1.0f;
+ 	GLfloat projMatrix[] = {
+ 		scale, 0, 0, 0,
+ 		0, scale, 0, 0,
+ 		0, 0, 1, 0,
+-		trans, trans, 0, 1
++		transX, transY, 0, 1
+ 	};
+ 	/* Static const coordinates */
+ 	static const GLfloat vcoordinates[4][2] = {
+@@ -566,6 +585,16 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+ 	return;
+ }
+ 
++/*
++ * Scale from the native output size to the configured one: the image covers
++ * the output, keeping its aspect ratio.
++ */
++float DebayerEGL::outputScale() const
++{
++	return std::max(static_cast<float>(outputSize_.width) / nativeOutputSize_.width,
++			static_cast<float>(outputSize_.height) / nativeOutputSize_.height);
++}
++
+ eGLImage *DebayerEGL::getCachedInputFrameBuffer(FrameBuffer *input, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer)
+ {
+ 	const SharedFD &fd = input->planes()[0].fd;
+diff --git a/src/libcamera/software_isp/debayer_egl.h b/src/libcamera/software_isp/debayer_egl.h
+index 9864ec5..23f358a 100644
+--- a/src/libcamera/software_isp/debayer_egl.h
++++ b/src/libcamera/software_isp/debayer_egl.h
+@@ -71,6 +71,7 @@ private:
+ 	void setShaderVariableValues(eGLImage &eGLImageIn, const DebayerParams &params);
+ 	int debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *mappedInputBuffer, std::optional<DmaSyncer> *inputBufferDmaSyncer);
+ 
++	float outputScale() const;
+ 	eGLImage *getCachedInputFrameBuffer(FrameBuffer *input, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer);
+ 	eGLImage *getCachedOutputFrameBuffer(FrameBuffer *output);
+ 
+-- 
+2.56.0
+

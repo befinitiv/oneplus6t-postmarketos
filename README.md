@@ -13,11 +13,15 @@ official postmarketOS project and has not been reviewed upstream.
 | Recipe | Version | What it changes |
 |---|---|---|
 | `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r15 | Kernel fixes for the cameras and phase detection data capture |
-| `temp/libcamera` | 99990.7.2-r17 | Autofocus and image quality in the software ISP, and tuning files |
+| `temp/libcamera` | 99990.7.2-r19 | Autofocus and image quality in the software ISP, and tuning files |
+| `temp/snapshot` | 51.0-r100 | Snapshot camera app that uses the full field of view |
 
 ## Cameras
 
-Autofocus and exposure were tuned for the Snapshot camera app (1920x1080).
+Autofocus and exposure were tuned for the Snapshot camera app. With the
+patched Snapshot, the rear main camera takes pictures at 2320x1748 (4 MP), the
+IMX519's 2x2 binned mode, which covers the sensor's full field of view at
+30 fps. Stock Snapshot uses 1920x1080, a crop of that mode.
 
 | Camera | Sensor | Autofocus |
 |---|---|---|
@@ -48,6 +52,13 @@ libcamera:
 - List the cameras in a fixed order (front, rear main, rear second) instead of
   the order the sensors happened to probe in
 - Sensor helpers and tuning files for all three sensors
+- Centre the crop when the GPU debayer scales to a different aspect ratio
+- List the largest output size of each sensor mode, such as 2320x1748, so
+  applications can choose it
+
+Snapshot:
+
+- Prefer the largest 4:3 mode up to 1748 lines over 1080p
 
 Measured on the rear main camera with `cam` at 1920x1080: phase detection
 focuses in about 0.6 s from the start of a session, in one lens move on a target
@@ -67,6 +78,10 @@ about 25 cm away.
 - This unit uses the SA3103 actuator. Vendor files show the phone also shipped
   with an LC898217XC, which is untested with these calibration values.
 - The `sa,sa3103` compatible string has no registered vendor prefix.
+- The patched Snapshot also records video at 2320x1748, in 4:3, not 16:9
+  1080p. The rear second camera uses 2048x1536.
+- The full 4656x3496 resolution works with GStreamer's `libcamerasrc` at
+  10 fps, but Snapshot does not use it.
 - The colour matrices come from another sensor (IMX363), not a calibration. The
   front camera uses them at reduced strength, chosen by eye in one light.
 
@@ -78,6 +93,7 @@ over the same folder in your pmaports checkout, then build it:
 ```sh
 pmbootstrap build linux-postmarketos-qcom-sdm845
 pmbootstrap build libcamera
+pmbootstrap build snapshot
 ```
 
 Installing the kernel flashes the boot partition, so make sure you can recover
@@ -88,4 +104,5 @@ so a newer upstream package will replace them.
 
 Each package keeps its project's licence: the Linux kernel is GPL-2.0-only and
 libcamera is LGPL-2.1-or-later and GPL-2.0-or-later, and libcamera's tuning files
-are CC0-1.0. The recipes come from pmaports.
+are CC0-1.0. The recipes come from pmaports. Snapshot is GPL-3.0-or-later, and its recipe comes
+from Alpine aports.

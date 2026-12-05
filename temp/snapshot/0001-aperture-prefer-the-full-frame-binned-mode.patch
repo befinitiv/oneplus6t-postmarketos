@@ -1,0 +1,60 @@
+Subject: aperture: Prefer the full frame binned mode
+
+Phone sensors are 4:3, and their 2x2 binned mode gives the full field of
+view at full frame rate. Prefer the largest 4:3 mode up to 1748 lines
+(2320x1748 on the OnePlus 6T main camera) over 16:9 modes up to 1080p,
+which crop a quarter of the image.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+--- a/aperture/src/utils.rs
++++ b/aperture/src/utils.rs
+@@ -29,7 +29,47 @@
+         caps.intersect_with_mode(&crate::SUPPORTED_CAPS, gst::CapsIntersectMode::First)
+     }
+ 
++    /// The largest mode with a 4:3 aspect ratio, as phone sensors have, and
++    /// at most `MAX_HEIGHT` lines: the full field of view of a 2x2 binned
++    /// sensor mode, which still runs at full frame rate.
++    fn best_full_frame_mode(caps: &gst::Caps) -> Option<Size> {
++        const MAX_HEIGHT: i32 = 1748;
++        const RATIO: f32 = 4.0 / 3.0;
++        const TOLERANCE: f32 = 0.01;
++
++        let mut best: Option<Size> = None;
++
++        for cap in caps.iter() {
++            let (Ok(width), Ok(height)) = (cap.get::<i32>("width"), cap.get::<i32>("height"))
++            else {
++                continue;
++            };
++
++            if height > MAX_HEIGHT || height <= 0 {
++                continue;
++            }
++
++            let ratio = width as f32 / height as f32;
++            if (ratio / RATIO - 1.0).abs() > TOLERANCE {
++                continue;
++            }
++
++            if best
++                .as_ref()
++                .is_none_or(|b| width as i64 * height as i64 > b.width as i64 * b.height as i64)
++            {
++                best = Some(Size { width, height });
++            }
++        }
++
++        best
++    }
++
+     pub(crate) fn best_mode(caps: &gst::Caps) -> Option<Size> {
++        if let Some(size) = best_full_frame_mode(caps) {
++            return Some(size);
++        }
++
+         const MIN_WIDTH: i32 = 640;
+         const MIN_HEIGHT: i32 = 480;
+         const MAX_HEIGHT: i32 = 1080;
