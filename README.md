@@ -12,7 +12,7 @@ official postmarketOS project and has not been reviewed upstream.
 
 | Recipe | Version | What it changes |
 |---|---|---|
-| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r16 | Kernel fixes for the cameras, phase detection data capture and a storage hang |
+| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r18 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture and a storage hang |
 | `temp/libcamera` | 99990.7.2-r19 | Autofocus and image quality in the software ISP, and tuning files |
 | `temp/snapshot` | 51.0-r102 | Snapshot camera app that uses the full field of view, follows rotation and opens captures in the image viewer |
 | `extra-repos/systemd/phosh` | 0.58.0-r1 | Switch apps by swiping left or right along the home bar |
@@ -40,6 +40,7 @@ Kernel:
   modes
 - Capture the IMX519's on-chip phase detection data next to the image, in full
   resolution, 4K and the binned modes
+- Optical image stabilisation for the rear main camera (see below)
 
 libcamera:
 
@@ -70,6 +71,31 @@ Measured on the rear main camera with `cam` at 1920x1080: phase detection
 focuses in about 0.6 s from the start of a session, in one lens move on a target
 about 25 cm away.
 
+### Optical image stabilisation
+
+The rear main camera has a ROHM BU24218GWL stabilisation controller at 0x3e
+on the camera's CCI bus, which mainline left unpowered. The `bu24218` driver
+starts it whenever the IMX519 is powered: it downloads the controller's
+program and coefficients, writes the module's calibration from the module
+EEPROM (0x50, offset 0x0112) and switches stabilisation on. The program,
+coefficients and start sequence come from the OnePlus 6T kernel
+([OnePlusOSS/android_kernel_oneplus_sdm845](https://github.com/OnePlusOSS/android_kernel_oneplus_sdm845),
+`ROHM_BU24218GWL_OIS.h`), as there is no datasheet.
+
+In a handheld test in dim light, 5 photos with stabilisation had an average
+sharpness (variance of the Laplacian) of 62, against 42 for 5 photos without,
+about 1.5 times sharper, with no overlap between the two sets.
+
+Module parameters, applied at the next camera start:
+
+- `enable`: `N` leaves the controller off
+- `calibration`: `0` module EEPROM (default), `1` the OnePlus default values,
+  `2` none
+
+```sh
+echo N | sudo tee /sys/module/bu24218/parameters/enable
+```
+
 ### Known limitations
 
 - Phase detection is only implemented for the IMX519.
@@ -92,6 +118,11 @@ about 25 cm away.
   landscape.
 - The full 4656x3496 resolution works with GStreamer's `libcamerasrc` at
   10 fps, but Snapshot does not use it.
+- Stabilisation was tested in one session, 5 photos each way. The meaning of
+  most controller registers is unknown. Reads from the controller return the
+  next register's value, as with the vendor driver. Once, the controller took
+  longer than 0.5 s to report ready after the servo was switched on; it
+  started normally anyway.
 - The colour matrices come from another sensor (IMX363), not a calibration. The
   front camera uses them at reduced strength, chosen by eye in one light.
 
@@ -102,9 +133,10 @@ queues. Without this, UFS clock scaling can deadlock with a device management
 command under heavy storage load (for example a large `apk` install), and every
 process that touches storage hangs until a reboot.
 
-The fix runs on the phone but has not been stress tested with clock scaling
-enabled yet. Until then, clock scaling can be turned off as a workaround with a
-tmpfiles rule:
+Tested with clock scaling enabled: 10 minutes of heavy writes (about 52 GB),
+and 10 minutes of write bursts that made the clock switch speed 66 times while
+device management queries ran, with no hang. If a hang still occurs, clock
+scaling can be turned off as a workaround with a tmpfiles rule:
 
 ```
 w /sys/bus/platform/devices/1d84000.ufshc/clkscale_enable - - - - 0
@@ -136,7 +168,8 @@ so a newer upstream package will replace them.
 
 ## Licences
 
-Each package keeps its project's licence: the Linux kernel is GPL-2.0-only and
+Each package keeps its project's licence: the Linux kernel is GPL-2.0-only, including the OIS
+controller data taken from the OnePlus kernel, and
 libcamera is LGPL-2.1-or-later and GPL-2.0-or-later, and libcamera's tuning files
 are CC0-1.0. The recipes come from pmaports. Snapshot is GPL-3.0-or-later, and its recipe comes
 from Alpine aports. Phosh is GPL-3.0-only.

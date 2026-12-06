@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 22:40:00 +0100
+Subject: [PATCH] arm64: dts: qcom: sdm845-oneplus-fajita: Add the OIS controller
+
+The rear main camera's optical image stabilisation controller, a ROHM
+BU24218GWL, sits at 0x3e on the camera's CCI bus and is powered by
+main_cam_ois.
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-oneplus-fajita.dts b/arch/arm64/boot/dts/qcom/sdm845-oneplus-fajita.dts
+index 5f302d64d..cd182bc3d 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-oneplus-fajita.dts
++++ b/arch/arm64/boot/dts/qcom/sdm845-oneplus-fajita.dts
+@@ -51,6 +51,13 @@ main_cam_ois: main-cam-ois-regulator {
+ /delete-node/ &sub_cam_actuator;
+ 
+ &cci_i2c0 {
++	rear_cam_ois: ois@3e {
++		compatible = "rohm,bu24218";
++		reg = <0x3e>;
++		vdd-supply = <&main_cam_ois>;
++		rohm,camera-sensor = <&rear_cam>;
++	};
++
+ 	rear_cam_sa3103: actuator@c {
+ 		compatible = "sa,sa3103";
+ 		reg = <0x0c>;

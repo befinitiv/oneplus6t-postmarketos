@@ -5,7 +5,7 @@ maintainer="Casey Connolly <kcxt@postmarketos.org>"
 _flavor="postmarketos-qcom-sdm845"
 pkgname=linux-$_flavor
 pkgver=7.1_rc1
-pkgrel=16
+pkgrel=18
 pkgdesc="Mainline Kernel fork for SDM845 devices"
 arch="aarch64"
 _carch="arm64"
@@ -58,6 +58,8 @@ source="
 	media-imx519-send-on-chip-phase-detection-data.patch
 	media-imx519-phase-detection-in-binned-modes.patch
 	scsi-ufs-core-take-clk_scaling_lock-before-quiescing-the-tagset.patch
+	media-i2c-add-a-rohm-bu24218gwl-ois-driver.patch
+	arm64-dts-qcom-fajita-add-the-ois-controller.patch
 "
 builddir="$srcdir/linux-$_tag"
 
@@ -107,7 +109,7 @@ package() {
 
 sha512sums="
 94da173aaf74dd33ef8ff9015e92759481cd0da5bd8a1e52c8664fd372d48a1155655001ad2e9d26557733c71ae8bc448e4ebdf1372b8f32159907a35f0306a9  linux-sdm845-7.1-rc1-r0.tar.gz
-0da9864ae972e81db443b58e990f62bb84bcd721f073c0b947725a7d7c1e630bde1395fa9108ce8264e6b88a6c92f3f52b551b0cd373e6bde54ea56a13a48e9b  config-postmarketos-qcom-sdm845.aarch64
+53ed3f77741f865128b004bed129334e90bc7fbe4a16932265235e8eaa4d6b450dbf7a6408c7f0c86db823662c3b6d6628a15ddcd03e43f7300818ace0313674  config-postmarketos-qcom-sdm845.aarch64
 e2555390d48cbbdc32a7d3f0c27599ff88f2fe3e786d1d0086caaa5b092cc3edcb6e95e2fb07034edb3793f6dc954da0662c723202eb7e2c4956c99b50919b12  libbpf-Fix-UAF-in-strset__add_str.patch
 e8b595f3e076896dc38f249c8908d58e2e6a858eaa77fe1e680f27db0e76d3d74c0b5dfebb7a4c57d546fee0b0f6eb81a38b20dfd72f985c9d02f28d79a5eceb  enable-dynamic-ftrace.patch
 30a5b5f670be44b1d01ceb116a120c5e59d60d0880cf74b3e53a25542d6ad02411a30093a6f4c35c9f6f2a7dc26a67a47899fd6377738a63b99ecf03e144fba8  media-lc898217xc-add-sa3103-variant.patch
@@ -124,4 +126,6 @@ e30f144ad9cb5e88c29510a27fb582a9f6125ae00fac4074c852e62ac8b1ecd2599961495626c135
 af50741b48fe5291051f07697f0ec0e880ef8fb08b7b9d0b021033cd4eb6d3e8f44690d052124a6fc4bf0e5e592dc9510db213c7738c1e43ba9ae0532d73c41d  media-imx519-send-on-chip-phase-detection-data.patch
 e2453a5248488542fde9dc915f5369ebd0c6770d143fd5b49ed7c9ea6975a4364824894a86ba03476f282b029a56e826bb3fba4fc1518b828f2d2d8fbc405691  media-imx519-phase-detection-in-binned-modes.patch
 5777ab9ec037cbd33a0792005c8b77894410c3a5e25dd506143f547265c310f237975aec9a9994a3846c46a14ba5e684dbbc6f8b45cb64e779a5972f7565eb4f  scsi-ufs-core-take-clk_scaling_lock-before-quiescing-the-tagset.patch
+55a16cc21ae2f8b815ef5aba26c8824776204128a661151f8cbe4a2f93129a91430b5d3998a03e024b245443c9a21e16600f5a80c30b0ac35c3f9a93529787ca  media-i2c-add-a-rohm-bu24218gwl-ois-driver.patch
+e01842bfb3fbf100e1c00903d575633d4ccacfbd85e52f3ddbfa4ca948af9db49e4271d2369df6c3f062f247d9b05efa033b6ef1a4d7f0c011cab0bb01ff08d6  arm64-dts-qcom-fajita-add-the-ois-controller.patch
 "
