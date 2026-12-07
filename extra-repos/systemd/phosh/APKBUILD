@@ -7,7 +7,7 @@ maintainer="Stefan Hansson <newbyte@postmarketos.org>"
 pkgname=phosh
 _pkgver=0.58.0
 pkgver=9999$_pkgver
-pkgrel=9
+pkgrel=10
 pkgdesc="Wayland shell for GNOME on mobile devices"
 # armhf: blocked by gnome-shell-schemas
 arch="all !armhf"
@@ -84,6 +84,7 @@ source="https://sources.phosh.mobi/releases/phosh/phosh-${_pkgver/_/.}.tar.xz
 	0004-home-open-the-overview-after-dragging-up-an-eighth-of-the-screen.patch
 	0005-rotation-manager-fetch-the-current-orientation-after-claiming.patch
 	0006-home-slide-apps-in-and-out-when-switching-along-the-home-bar.patch
+	0007-gnome-shell-manager-use-the-volume-keys-as-the-camera-shutter.patch
 "
 builddir="$srcdir/$pkgname-${_pkgver/_/.}"
 somask="libphoshsearch.so"
@@ -142,4 +143,5 @@ a00047a90133bb2a4e98085f6e737bcba742fc57f0c9052d734c8f474e1f393601bc0ce584374fc3
 e497b290a60db3fb679559ed81ee164653c22c0212b561702271d6cb01cb8071df56a0d05d872bdda98aab53664f4f9cd7bd7c47bb461720fe3d463d50806d8a  0004-home-open-the-overview-after-dragging-up-an-eighth-of-the-screen.patch
 a109d4d17595fa62e582436c3782d0d18ca7b83b0fbd8a39d45dc9a99722ac42529baedd140b710a06d6afe5ddc368e3a8499b3884dd193a4a4978edcc91df20  0005-rotation-manager-fetch-the-current-orientation-after-claiming.patch
 5769cd6e320b23aba1a0771a1aa592ef5030c4c81f4fff36af1395a5564d499a70e1cabc16587bbb35c77a1edd4eefef29c0fd1a684985a301d184b2820bc352  0006-home-slide-apps-in-and-out-when-switching-along-the-home-bar.patch
+efb322c7c3fd4a9e49d82ddf09a34b1748228182db29e9919df53e61d4e134a8ca3793461e181e409432c8660fcba3de8d5029d2bf5728981b0e21d28e489183  0007-gnome-shell-manager-use-the-volume-keys-as-the-camera-shutter.patch
 "

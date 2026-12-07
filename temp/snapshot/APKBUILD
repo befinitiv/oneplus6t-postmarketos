@@ -3,7 +3,7 @@
 maintainer="team/gnome <achill@achill.org>"
 pkgname=snapshot
 pkgver=51.0
-pkgrel=102
+pkgrel=103
 pkgdesc="Take pictures and videos"
 url="https://gitlab.gnome.org/GNOME/snapshot"
 arch="all"
@@ -40,6 +40,7 @@ source="https://download.gnome.org/sources/snapshot/${pkgver%%.*}/snapshot-$pkgv
 	0001-aperture-prefer-the-full-frame-binned-mode.patch
 	0002-aperture-keep-the-viewfinder-and-captures-upright.patch
 	0003-open-the-latest-capture-in-the-image-viewer.patch
+	0004-record-smoothly-and-take-pictures-with-the-volume-keys.patch
 	"
 options="net" # cargo fetch for rustix update
 
@@ -72,4 +73,5 @@ sha512sums="
 2164d41438f117fb5ab72fd3923cddbfe7bd67606552b64b45157358347918ce53fbbce377527c84a42933935b48c2027bd1dcc8d825259665d4a2b2cdfad123  0001-aperture-prefer-the-full-frame-binned-mode.patch
 3bc44d58262ef355e7f96cb9c845b764609d76b47a0c4a85548901c20b689d1ab3e7c1364b6a3315911c669aefa8dc0ba9f41b1248fb195a298dad52b0202b74  0002-aperture-keep-the-viewfinder-and-captures-upright.patch
 03ac6d220b3aa572dd86141f23c2c6c622cfa0ba5880d10a7f11c69aa87f6cb77b3b66c78a3c0c065469b40270835e6bb2475e38829d610463470c8943e8d46b  0003-open-the-latest-capture-in-the-image-viewer.patch
+aeccf3906bdaa31e1a7822a2b9bae865c5569a3aba6e73ebb952cf711c35fa9c568a80e95ad683ae6e756a0201bb2391d85f8029283a1637b03d6a50e5366e8c  0004-record-smoothly-and-take-pictures-with-the-volume-keys.patch
 "

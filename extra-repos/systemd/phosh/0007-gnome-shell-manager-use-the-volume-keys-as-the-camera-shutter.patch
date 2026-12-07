@@ -1,0 +1,125 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] gnome-shell-manager: Use the volume keys as the camera
+ shutter
+
+Phones take a picture with a volume key while the camera is open. Phosh
+grabs the volume keys for gnome-settings-daemon, so the camera app never
+sees them.
+
+When a volume key is pressed while Snapshot is the focused app and the
+shell is in normal mode, activate Snapshot's exported take-picture action
+over D-Bus instead of changing the volume. That takes a picture, or
+starts and stops a recording in video mode.
+---
+ src/gnome-shell-manager.c | 81 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 81 insertions(+)
+
+diff --git a/src/gnome-shell-manager.c b/src/gnome-shell-manager.c
+index 854aa24..c899650 100644
+--- a/src/gnome-shell-manager.c
++++ b/src/gnome-shell-manager.c
+@@ -15,6 +15,8 @@
+ #include "gnome-shell-manager.h"
+ #include "shell-priv.h"
+ #include "lockscreen-manager.h"
++#include "toplevel-manager.h"
++#include "toplevel.h"
+ 
+ #define GNOME_DESKTOP_USE_UNSTABLE_API
+ #include <libgnome-desktop/gnome-desktop-version.h>
+@@ -548,6 +550,82 @@ on_accelerator_repeat_delay (gpointer data)
+ }
+ 
+ 
++#define CAMERA_APP_ID "org.gnome.Snapshot"
++#define CAMERA_OBJECT_PATH "/org/gnome/Snapshot"
++
++/*
++ * Whether the camera app is in front: shown and focused, and the shell is
++ * not locked or showing the overview.
++ */
++static gboolean
++camera_app_in_front (PhoshGnomeShellManager *self)
++{
++  PhoshToplevelManager *toplevel_manager;
++
++  if (self->action_mode != PHOSH_SHELL_ACTION_MODE_NORMAL)
++    return FALSE;
++
++  toplevel_manager = phosh_shell_get_toplevel_manager (phosh_shell_get_default ());
++  for (guint i = 0; i < phosh_toplevel_manager_get_num_toplevels (toplevel_manager); i++) {
++    PhoshToplevel *toplevel = phosh_toplevel_manager_get_toplevel (toplevel_manager, i);
++
++    if (phosh_toplevel_is_activated (toplevel))
++      return g_strcmp0 (phosh_toplevel_get_app_id (toplevel), CAMERA_APP_ID) == 0;
++  }
++
++  return FALSE;
++}
++
++
++static void
++on_camera_take_picture_done (GObject *source, GAsyncResult *res, gpointer data)
++{
++  g_autoptr (GVariant) ret = NULL;
++  g_autoptr (GError) err = NULL;
++
++  ret = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source), res, &err);
++  if (!ret)
++    g_warning ("Could not take a picture: %s", err->message);
++}
++
++/*
++ * The volume keys work as the shutter while the camera app is in front, as
++ * on other phones. The shell grabs them for the volume, so the app never
++ * sees them: activate its exported take-picture action instead.
++ */
++static gboolean
++maybe_take_picture (PhoshGnomeShellManager *self, AcceleratorInfo *info)
++{
++  g_autoptr (GDBusConnection) connection = NULL;
++
++  if (g_strcmp0 (info->accelerator, "XF86AudioRaiseVolume") != 0 &&
++      g_strcmp0 (info->accelerator, "XF86AudioLowerVolume") != 0)
++    return FALSE;
++
++  if (!camera_app_in_front (self))
++    return FALSE;
++
++  connection = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, NULL);
++  if (!connection)
++    return FALSE;
++
++  g_debug ("Volume key pressed in the camera app, taking a picture");
++  g_dbus_connection_call (connection,
++                          CAMERA_APP_ID,
++                          CAMERA_OBJECT_PATH,
++                          "org.gtk.Actions",
++                          "Activate",
++                          g_variant_new ("(sava{sv})", "take-picture", NULL, NULL),
++                          NULL,
++                          G_DBUS_CALL_FLAGS_NO_AUTO_START,
++                          -1,
++                          NULL,
++                          on_camera_take_picture_done,
++                          NULL);
++  return TRUE;
++}
++
++
+ static void
+ accelerator_activated_action (GSimpleAction *action,
+                               GVariant      *param,
+@@ -566,6 +644,9 @@ accelerator_activated_action (GSimpleAction *action,
+   }
+   g_debug ("accelerator action activated for id %u", action_id);
+ 
++  if (maybe_take_picture (self, info))
++    return;
++
+   if ((info->grab_flags & PHOSH_SHELL_KEY_BINDING_IGNORE_AUTOREPEAT) == 0 && self->do_repeat) {
+     g_autofree char *source_name = g_strdup_printf ("[phosh] key-repeat-delay for %u", action_id);
+     g_debug ("setting up accelerator autorepeat for id %u", action_id);
+-- 
+2.43.0
+

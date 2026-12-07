@@ -14,8 +14,8 @@ official postmarketOS project and has not been reviewed upstream.
 |---|---|---|
 | `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r18 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture and a storage hang |
 | `temp/libcamera` | 99990.7.2-r20 | Autofocus and image quality in the software ISP, and tuning files |
-| `temp/snapshot` | 51.0-r102 | Snapshot camera app that uses the full field of view, follows rotation and opens captures in the image viewer |
-| `extra-repos/systemd/phosh` | 0.58.0-r9 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness and screen rotation that no longer gets stuck |
+| `temp/snapshot` | 51.0-r103 | Snapshot camera app that uses the full field of view, follows rotation, records smoothly, takes pictures with the volume keys and opens captures in the image viewer |
+| `extra-repos/systemd/phosh` | 0.58.0-r10 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck and the volume keys as camera shutter |
 
 ## Cameras
 
@@ -112,8 +112,11 @@ echo N | sudo tee /sys/module/bu24218/parameters/enable
 - This unit uses the SA3103 actuator. Vendor files show the phone also shipped
   with an LC898217XC, which is untested with these calibration values.
 - The `sa,sa3103` compatible string has no registered vendor prefix.
-- The patched Snapshot also records video at 2320x1748, in 4:3, not 16:9
-  1080p. The rear second camera uses 2048x1536.
+- The patched Snapshot records video at 1280x964, in 4:3, not 16:9 1080p.
+  Video is encoded in software (openh264), which reaches only about 15 fps at
+  the full 2320x1748, so recordings are scaled down (nearest neighbour, which
+  can show some aliasing). The phone's hardware encoder (Venus) failed in
+  tests and is not used.
 - The screen rotation is inferred from the accelerometer, the window shape and
   the rotation lock, because phosh does not report it. Turning the phone
   upside down with rotation unlocked is untested, and so are recordings in
@@ -138,7 +141,9 @@ process that touches storage hangs until a reboot.
 Tested with clock scaling enabled: 10 minutes of heavy writes (about 52 GB),
 and 10 minutes of write bursts that made the clock switch speed 66 times while
 device management queries ran, with no hang. If a hang still occurs, clock
-scaling can be turned off as a workaround with a tmpfiles rule:
+scaling can be turned off as a workaround with a tmpfiles rule. One hang
+that looked like this happened again on 2026-12-07 (writes stopped while the
+phone still answered pings); its cause was not confirmed:
 
 ```
 w /sys/bus/platform/devices/1d84000.ufshc/clkscale_enable - - - - 0
@@ -172,6 +177,11 @@ fixed:
   claim the sensor, and phosh releases it while the screen is off. After
   unlocking, phosh used the orientation from before the screen went off. It
   now asks for the current orientation when it claims the sensor again.
+
+While Snapshot is the app in front, the volume keys work as the camera
+shutter: they take a picture, or start and stop a recording in video mode,
+instead of changing the volume. Phosh grabs the volume keys, so it calls
+Snapshot's `take-picture` action over D-Bus; this needs the patched Snapshot.
 
 The recipe builds with pmbootstrap's crossdirect, which compiles with the PC's
 native cross compiler. Upstream disables it only because of an ARMv7 compiler

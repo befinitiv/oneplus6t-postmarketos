@@ -1,0 +1,149 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] Record smoothly and take pictures with the volume keys
+
+Recordings used the full viewfinder size, 2320x1748 on the OnePlus 6T.
+The phone encodes in software at about 15 fps at that size, so
+recordings dropped frames and stuttered, also on playback. Scale them
+down to at most 1280x1280 (nearest neighbour) before converting and
+encoding, with queues so scaling, conversion and encoding run on
+separate cores; that chain reaches over 70 fps.
+
+Export an app.take-picture action, so the shell can use the volume keys
+as the shutter (the shell grabs them, so the app does not see them), and
+bind the volume keys to win.take-picture for when it does not.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ aperture/src/viewfinder.rs | 60 +++++++++++++++++++++++++++++++++++++-
+ src/application.rs         | 25 +++++++++++++---
+ 2 files changed, 80 insertions(+), 5 deletions(-)
+
+diff --git a/aperture/src/viewfinder.rs b/aperture/src/viewfinder.rs
+index 2787d3b..3bd125d 100644
+--- a/aperture/src/viewfinder.rs
++++ b/aperture/src/viewfinder.rs
+@@ -20,6 +20,13 @@ use crate::code_detector::QrCodeDetector;
+ /// quality and file size. Candidate for a preference.
+ const DEFAULT_BITRATE: u32 = 2048;
+ const PROVIDER_TIMEOUT: u64 = 2;
++/// Largest width and height of recordings
++///
++/// Phones encode in software, which cannot keep up with the full viewfinder
++/// size: the OnePlus 6T reaches about 15 fps at 2320x1748, so recordings came
++/// out with frames missing. Scaled to at most 1280x1280 the same chain runs
++/// at well over 30 fps.
++const MAX_VIDEO_SIZE: i32 = 1280;
+ 
+ #[derive(Debug)]
+ enum StateChangeState {
+@@ -329,7 +336,7 @@ mod imp {
+             let videoconvert_video = gst::ElementFactory::make("videoconvert")
+                 .build()
+                 .expect("Missing GStreamer Base Plug-ins");
+-            camerabin.set_property("video-filter", &videoconvert_video);
++            camerabin.set_property("video-filter", &create_video_filter_bin(&videoconvert_video));
+ 
+             // Recordings carry the camera's mounting as an image-orientation
+             // tag. Add how the device was held when the recording started.
+@@ -1649,3 +1656,54 @@ fn exif_orientation_offset(data: &[u8]) -> Option<(usize, bool)> {
+     }
+     None
+ }
++
++/// Scale recordings down before converting and encoding them
++///
++/// videoscale ! capsfilter ! queue ! videoconvert ! queue: nearest-neighbour
++/// scaling keeps the per-frame cost low, and the queues let scaling,
++/// conversion and encoding run on separate cores. Frames that fit already
++/// pass unscaled.
++fn create_video_filter_bin(videoconvert: &gst::Element) -> gst::Element {
++    let bin = gst::Bin::with_name("aperture-video-filter");
++
++    let videoscale = gst::ElementFactory::make("videoscale")
++        .property_from_str("method", "nearest-neighbour")
++        .build()
++        .expect("Missing GStreamer Base Plug-ins");
++    let capsfilter = gst::ElementFactory::make("capsfilter")
++        .property(
++            "caps",
++            gst::Caps::builder("video/x-raw")
++                .field("width", gst::IntRange::new(16, MAX_VIDEO_SIZE))
++                .field("height", gst::IntRange::new(16, MAX_VIDEO_SIZE))
++                .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
++                .build(),
++        )
++        .build()
++        .expect("Missing GStreamer Core Plug-ins");
++    let queue_scaled = gst::ElementFactory::make("queue")
++        .build()
++        .expect("Missing GStreamer Core Plug-ins");
++    let queue_converted = gst::ElementFactory::make("queue")
++        .build()
++        .expect("Missing GStreamer Core Plug-ins");
++
++    let elements = [
++        &videoscale,
++        &capsfilter,
++        &queue_scaled,
++        videoconvert,
++        &queue_converted,
++    ];
++    bin.add_many(elements).unwrap();
++    gst::Element::link_many(elements).unwrap();
++
++    bin.add_pad(&gst::GhostPad::with_target(&videoscale.static_pad("sink").unwrap()).unwrap())
++        .unwrap();
++    bin.add_pad(
++        &gst::GhostPad::with_target(&queue_converted.static_pad("src").unwrap()).unwrap(),
++    )
++    .unwrap();
++
++    bin.upcast()
++}
+diff --git a/src/application.rs b/src/application.rs
+index 4e16964..bdd829e 100644
+--- a/src/application.rs
++++ b/src/application.rs
+@@ -127,9 +127,23 @@ impl Application {
+     }
+ 
+     fn setup_gactions(&self) {
+-        let actions = [gio::ActionEntryBuilder::new("quit")
+-            .activate(|app: &Self, _, _| app.quit())
+-            .build()];
++        let actions = [
++            gio::ActionEntryBuilder::new("quit")
++                .activate(|app: &Self, _, _| app.quit())
++                .build(),
++            // Exported on the session bus, so the shell can take a picture
++            // (or start and stop a recording) when a volume key is pressed
++            // while Snapshot is in front.
++            gio::ActionEntryBuilder::new("take-picture")
++                .activate(|app: &Self, _, _| {
++                    if let Some(window) = app.active_window()
++                        && let Err(err) = window.activate_action("win.take-picture", None)
++                    {
++                        log::error!("Could not take picture: {err}");
++                    }
++                })
++                .build(),
++        ];
+ 
+         self.add_action_entries(actions);
+     }
+@@ -139,7 +153,10 @@ impl Application {
+         self.set_accels_for_action("app.quit", &["<Control>q"]);
+         self.set_accels_for_action("win.preferences", &["<Control>comma"]);
+         self.set_accels_for_action("window.close", &["<Ctrl>w"]);
+-        self.set_accels_for_action("win.take-picture", &["t"]);
++        self.set_accels_for_action(
++            "win.take-picture",
++            &["t", "XF86AudioRaiseVolume", "XF86AudioLowerVolume"],
++        );
+         self.set_accels_for_action("win.toggle-gallery", &["<Control>g"]);
+         self.set_accels_for_action("win.toggle-guidelines", &["c"]);
+     }
+-- 
+2.43.0
+
