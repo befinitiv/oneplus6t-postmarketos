@@ -1,0 +1,95 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] rotation-manager: Fetch the current orientation after
+ claiming the sensor
+
+iio-sensor-proxy sends orientation changes only to the clients that
+currently claim the accelerometer, and doesn't send the current
+orientation when a client claims it. Phosh releases the accelerometer
+while the screen is blanked, so changes during that time go to other
+clients only and phosh's cached orientation goes stale. On unlock it
+then applied that stale orientation:
+
+  15:09:48.54  phosh releases the accelerometer
+  15:09:52.35  orientation "normal", sent to another client only
+  15:09:52.66  phosh claims the accelerometer
+  15:09:56.30  unlock: Orientation changed: right-up
+
+Fetch the orientation after claiming the accelerometer and only then
+use it.
+---
+ src/rotation-manager.c | 52 ++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 50 insertions(+), 2 deletions(-)
+
+diff --git a/src/rotation-manager.c b/src/rotation-manager.c
+index 6df8b5b..0c56651 100644
+--- a/src/rotation-manager.c
++++ b/src/rotation-manager.c
+@@ -146,6 +146,39 @@ match_orientation (PhoshRotationManager *self)
+   return TRUE;
+ }
+ 
++static void
++on_orientation_fetched (GDBusProxy           *proxy,
++                        GAsyncResult         *res,
++                        PhoshRotationManager *self)
++{
++  g_autoptr (GError) err = NULL;
++  g_autoptr (GVariant) ret = NULL;
++  g_autoptr (GVariant) value = NULL;
++
++  ret = g_dbus_proxy_call_finish (proxy, res, &err);
++  if (!ret) {
++    if (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++      return;
++    g_warning ("Failed to fetch the accelerometer orientation: %s", err->message);
++  } else {
++    g_variant_get (ret, "(v)", &value);
++    if (g_variant_is_of_type (value, G_VARIANT_TYPE_STRING)) {
++      g_debug ("Fetched orientation: %s", g_variant_get_string (value, NULL));
++      g_dbus_proxy_set_cached_property (proxy, "AccelerometerOrientation", value);
++    }
++  }
++
++  g_return_if_fail (PHOSH_IS_ROTATION_MANAGER (self));
++
++  /* The sensor might have been released again meanwhile */
++  if (!(phosh_shell_get_state (phosh_shell_get_default ()) & PHOSH_STATE_BLANKED) &&
++      !self->orientation_locked && self->mode != PHOSH_ROTATION_MANAGER_MODE_OFF) {
++    self->claimed = TRUE;
++    match_orientation (self);
++  }
++}
++
++
+ static void
+ on_accelerometer_claimed (PhoshSensorProxyManager *sensor_proxy_manager,
+                           GAsyncResult            *res,
+@@ -169,8 +202,23 @@ on_accelerometer_claimed (PhoshSensorProxyManager *sensor_proxy_manager,
+   g_return_if_fail (sensor_proxy_manager == self->sensor_proxy_manager);
+ 
+   g_debug ("Claimed accelerometer");
+-  self->claimed = TRUE;
+-  match_orientation (self);
++
++  /*
++   * iio-sensor-proxy sends orientation changes only to the clients that
++   * currently claim the accelerometer, and doesn't send the current
++   * orientation on a new claim. While the sensor was released (e.g. with
++   * the screen blanked) our cached orientation went stale, so fetch the
++   * current one before using it.
++   */
++  g_dbus_proxy_call (G_DBUS_PROXY (sensor_proxy_manager),
++                     "org.freedesktop.DBus.Properties.Get",
++                     g_variant_new ("(ss)", "net.hadess.SensorProxy",
++                                    "AccelerometerOrientation"),
++                     G_DBUS_CALL_FLAGS_NONE,
++                     -1,
++                     self->cancel,
++                     (GAsyncReadyCallback) on_orientation_fetched,
++                     self);
+ }
+ 
+ static void
+-- 
+2.43.0
+

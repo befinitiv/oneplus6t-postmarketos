@@ -1,0 +1,99 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] rotation-manager: Don't lose orientation changes during a
+ rotation
+
+When the sensor reported two orientations in quick succession, e.g.
+right-up and 2 ms later normal, the screen stayed in the first one:
+
+  Orientation changed: right-up
+  Orientation changed: normal
+  Rotation-manager transform 3
+
+apply_transform() compares the wanted transform with the monitor's
+current one, which only changes once the new configuration got applied.
+The second request still saw the old transform, looked like a no-op and
+was dropped. The sensor then had no further change to report, so the
+screen stayed rotated until the phone was turned again or locked.
+
+Match the sensor orientation again whenever a rotation completes, and
+wait until the sensor orientation has been stable for 150 ms before
+rotating, so that a short-lived orientation doesn't rotate the screen
+twice.
+
+---
+ src/rotation-manager.c | 36 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 35 insertions(+), 1 deletion(-)
+
+--- a/src/rotation-manager.c
++++ b/src/rotation-manager.c
+@@ -57,6 +57,8 @@
+   gboolean                 orientation_locked;
+ 
+   PhoshRotationManagerMode mode;
++
++  guint                    settle_id;
+ } PhoshRotationManager;
+ 
+ G_DEFINE_TYPE (PhoshRotationManager, phosh_rotation_manager, G_TYPE_OBJECT);
+@@ -372,6 +374,21 @@
+ }
+ 
+ 
++/* How long the sensor orientation must be stable before rotating */
++#define SETTLE_TIMEOUT_MS 150
++
++static gboolean
++on_orientation_settled (gpointer user_data)
++{
++  PhoshRotationManager *self = PHOSH_ROTATION_MANAGER (user_data);
++
++  self->settle_id = 0;
++  match_orientation (self);
++
++  return G_SOURCE_REMOVE;
++}
++
++
+ static void
+ on_accelerometer_orientation_changed (PhoshRotationManager    *self,
+                                       GParamSpec              *pspec,
+@@ -380,7 +397,13 @@
+   g_return_if_fail (PHOSH_IS_ROTATION_MANAGER (self));
+   g_return_if_fail (self->sensor_proxy_manager == sensor);
+ 
+-  match_orientation (self);
++  /*
++   * The sensor sometimes reports a short-lived orientation followed by
++   * another one a few ms later. Wait until it settles rather than
++   * rotating twice.
++   */
++  g_clear_handle_id (&self->settle_id, g_source_remove);
++  self->settle_id = g_timeout_add (SETTLE_TIMEOUT_MS, on_orientation_settled, self);
+ }
+ 
+ 
+@@ -400,6 +423,16 @@
+   self->transform = transform;
+   g_debug ("Rotation-manager transform %d", transform);
+   g_object_notify_by_pspec (G_OBJECT (self), props[PROP_TRANSFORM]);
++
++  /*
++   * apply_transform() compares against the monitor's current transform,
++   * which only changes once a configuration got applied. An orientation
++   * change that arrives while a rotation is still being applied therefore
++   * looks like a no-op and gets lost, leaving the screen in the wrong
++   * orientation until the sensor reports a change again. Match the sensor
++   * once more now that the rotation is done.
++   */
++  match_orientation (self);
+ }
+ 
+ 
+@@ -518,6 +551,7 @@
+   g_cancellable_cancel (self->cancel);
+   g_clear_object (&self->cancel);
+ 
++  g_clear_handle_id (&self->settle_id, g_source_remove);
+   g_clear_object (&self->settings);
+ 
+   if (self->sensor_proxy_manager) {

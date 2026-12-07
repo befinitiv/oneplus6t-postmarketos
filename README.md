@@ -15,7 +15,7 @@ official postmarketOS project and has not been reviewed upstream.
 | `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r18 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture and a storage hang |
 | `temp/libcamera` | 99990.7.2-r20 | Autofocus and image quality in the software ISP, and tuning files |
 | `temp/snapshot` | 51.0-r102 | Snapshot camera app that uses the full field of view, follows rotation and opens captures in the image viewer |
-| `extra-repos/systemd/phosh` | 0.58.0-r2 | Switch apps by swiping left or right along the home bar; fade auto brightness changes smoothly |
+| `extra-repos/systemd/phosh` | 0.58.0-r8 | Switch apps by swiping along the home bar, a shorter drag up to leave an app, smooth auto brightness and screen rotation that no longer gets stuck |
 
 ## Cameras
 
@@ -148,7 +148,8 @@ w /sys/bus/platform/devices/1d84000.ufshc/clkscale_enable - - - - 0
 
 A horizontal swipe of at least 80 px along the home bar at the bottom of the
 screen switches apps: to the right for the previous app, to the left for the
-next. Dragging up still opens the overview. Install the `phosh-systemd`
+next. Dragging up still opens the overview, now already when released after a
+sixth of the screen height instead of 30 %. Install the `phosh-systemd`
 subpackage together with `phosh`, otherwise the session has no shell unit and
 login hangs at the spinner.
 
@@ -156,6 +157,22 @@ With automatic brightness on, phosh moved the backlight to a new level in
 visible jumps of 12-20 % in light output, one every 150 ms when getting brighter
 and every 400 ms when getting darker. It now updates the backlight every 20 ms,
 so the change is a smooth fade of the same length.
+
+Screen rotation could get stuck in the wrong orientation in two ways, both
+fixed:
+
+- When the sensor reported two orientations a few milliseconds apart, phosh
+  dropped the second one while the first rotation was still being applied.
+  Phosh now checks the sensor again after each rotation, and waits until the
+  orientation has been stable for 150 ms before rotating.
+- iio-sensor-proxy sends orientation changes only to programs that currently
+  claim the sensor, and phosh releases it while the screen is off. After
+  unlocking, phosh used the orientation from before the screen went off. It
+  now asks for the current orientation when it claims the sensor again.
+
+The recipe builds with pmbootstrap's crossdirect, which compiles with the PC's
+native cross compiler. Upstream disables it only because of an ARMv7 compiler
+crash.
 
 ## Building
 

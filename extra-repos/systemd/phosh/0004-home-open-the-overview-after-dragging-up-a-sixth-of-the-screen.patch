@@ -1,0 +1,33 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] home: Open the overview after dragging up a sixth of the
+ screen
+
+Leaving an app by dragging the home bar up only opened the overview when
+it was released past 30 % of the drag distance, unless it was flicked.
+On a phone that is a long way for a frequent gesture. Lower the threshold
+to a sixth.
+---
+ src/home.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/home.c b/src/home.c
+index aa8c2bd..a86342d 100644
+--- a/src/home.c
++++ b/src/home.c
+@@ -36,7 +36,12 @@
+ 
+ #define PHOSH_SETTINGS "sm.puri.phosh"
+ 
+-#define PHOSH_HOME_DRAG_THRESHOLD 0.3
++/*
++ * Fraction of the drag distance the home bar must be dragged up before it
++ * opens the overview when released. A sixth makes leaving an app a short
++ * swipe on a phone.
++ */
++#define PHOSH_HOME_DRAG_THRESHOLD (1.0 / 6)
+ 
+ #define POWERBAR_ACTIVE_CLASS "p-active"
+ #define POWERBAR_FAILED_CLASS "p-failed"
+-- 
+2.43.0
+
