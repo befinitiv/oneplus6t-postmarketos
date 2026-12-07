@@ -10,12 +10,12 @@ from the other side, using screenshots of both. On release the switch
 completes when the swipe went an eighth of the screen width or was
 flicked, otherwise the current app slides back.
 ---
- src/home.c     | 388 +++++++++++++++++++++++++++++++++++++++++++++++--
+ src/home.c     | 389 +++++++++++++++++++++++++++++++++++++++++++++++--
  src/ui/home.ui |   2 +
- 2 files changed, 375 insertions(+), 15 deletions(-)
+ 2 files changed, 376 insertions(+), 15 deletions(-)
 
 diff --git a/src/home.c b/src/home.c
-index a86342d..02ad439 100644
+index b4ab04a..b17a094 100644
 --- a/src/home.c
 +++ b/src/home.c
 @@ -12,6 +12,7 @@
@@ -26,7 +26,14 @@ index a86342d..02ad439 100644
  #include "layersurface-priv.h"
  #include "overview.h"
  #include "home.h"
-@@ -29,6 +30,7 @@
+@@ -22,12 +23,14 @@
+ #include "phosh-wayland.h"
+ #include "style-manager.h"
+ #include "toplevel-manager.h"
++#include "toplevel-thumbnail.h"
+ #include "toplevel.h"
+ #include "thumbnail-overlay.h"
+ #include "feedback-manager.h"
  #include "util.h"
  
  #include <handy.h>
@@ -34,7 +41,7 @@ index a86342d..02ad439 100644
  
  #define KEYBINDINGS_SCHEMA_ID "org.gnome.shell.keybindings"
  #define KEYBINDING_KEY_TOGGLE_OVERVIEW "toggle-overview"
-@@ -253,32 +255,198 @@ on_home_released (GtkButton *button, int n_press, double x, double y, GtkGesture
+@@ -251,32 +254,198 @@ on_home_released (GtkButton *button, int n_press, double x, double y, GtkGesture
      phosh_home_set_state (self, !self->state);
  }
  
@@ -243,7 +250,7 @@ index a86342d..02ad439 100644
  
    for (guint i = 0; i < n; i++) {
      if (phosh_toplevel_is_activated (phosh_toplevel_manager_get_toplevel (manager, i))) {
-@@ -287,14 +455,201 @@ on_home_bar_drag_end (PhoshHome *self, double offset_x, double offset_y, GtkGest
+@@ -285,14 +454,201 @@ on_home_bar_drag_end (PhoshHome *self, double offset_x, double offset_y, GtkGest
      }
    }
    if (active == G_MAXUINT)
@@ -450,7 +457,7 @@ index a86342d..02ad439 100644
  
  /* TODO: Taken from inspector, we should get that from the widgets too */
  #define THUMB_MARGIN 4 /* px */
-@@ -811,6 +1166,7 @@ phosh_home_dispose (GObject *object)
+@@ -831,6 +1187,7 @@ phosh_home_dispose (GObject *object)
    }
    g_clear_handle_id (&self->debounce_handle, g_source_remove);
  
@@ -458,8 +465,8 @@ index a86342d..02ad439 100644
    g_clear_pointer (&self->thumbnail_overlay, phosh_cp_widget_destroy);
    g_clear_pointer (&self->background, phosh_cp_widget_destroy);
  
-@@ -875,6 +1231,8 @@ phosh_home_class_init (PhoshHomeClass *klass)
-   gtk_widget_class_bind_template_callback (widget_class, on_activity_raised);
+@@ -895,6 +1252,8 @@ phosh_home_class_init (PhoshHomeClass *klass)
+   gtk_widget_class_bind_template_callback (widget_class, on_activity_launched);
    gtk_widget_class_bind_template_callback (widget_class, on_home_released);
    gtk_widget_class_bind_template_callback (widget_class, on_home_bar_drag_end);
 +  gtk_widget_class_bind_template_callback (widget_class, on_home_bar_drag_update);
@@ -468,7 +475,7 @@ index a86342d..02ad439 100644
    gtk_widget_class_bind_template_callback (widget_class, on_powerbar_pressed);
    gtk_widget_class_bind_template_callback (widget_class, on_powerbar_action_started);
 diff --git a/src/ui/home.ui b/src/ui/home.ui
-index 13a2989..220ebee 100644
+index bbeea40..627e3f2 100644
 --- a/src/ui/home.ui
 +++ b/src/ui/home.ui
 @@ -69,7 +69,9 @@

@@ -1,5 +1,5 @@
 From: Claude <noreply@anthropic.com>
-Subject: home: Switch apps by swiping along the home bar
+Subject: [PATCH] home: Switch apps by swiping along the home bar
 
 Swiping right along the home bar activates the app opened before the
 current one, swiping left the one opened after it, wrapping around.
@@ -10,8 +10,12 @@ to open the overview is unaffected.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
 ---
+ src/home.c     | 47 +++++++++++++++++++++++++++++++++++++++++++++++
+ src/ui/home.ui |  4 ++++
+ 2 files changed, 51 insertions(+)
+
 diff --git a/src/home.c b/src/home.c
-index 9282179..aa8c2bd 100644
+index 49ba159..e434a68 100644
 --- a/src/home.c
 +++ b/src/home.c
 @@ -19,6 +19,7 @@
@@ -21,16 +25,16 @@ index 9282179..aa8c2bd 100644
 +#include "phosh-wayland.h"
  #include "style-manager.h"
  #include "toplevel-manager.h"
- #include "toplevel-thumbnail.h"
-@@ -83,6 +84,7 @@ struct _PhoshHome {
+ #include "toplevel.h"
+@@ -82,6 +83,7 @@ struct _PhoshHome {
  
-   GtkGesture      *click_gesture; /* needed so that the gesture isn't destroyed immediately */
-   GtkGesture      *osk_toggle_long_press; /* to toggle osk from the home bar itself */
-+  GtkGesture      *app_switch_drag; /* to switch apps by swiping along the home bar */
-   GSettings       *phosh_settings;
+   GtkGesture            *click_gesture; /* needed so that the gesture isn't destroyed immediately */
+   GtkGesture            *osk_toggle_long_press; /* to toggle osk from the home bar itself */
++  GtkGesture            *app_switch_drag; /* to switch apps by swiping along the home bar */
+   GSettings             *phosh_settings;
  
-   PhoshMonitor    *monitor;
-@@ -246,6 +248,49 @@ on_home_released (GtkButton *button, int n_press, double x, double y, GtkGesture
+   PhoshMonitor          *monitor;
+@@ -244,6 +246,49 @@ on_home_released (GtkButton *button, int n_press, double x, double y, GtkGesture
      phosh_home_set_state (self, !self->state);
  }
  
@@ -80,7 +84,7 @@ index 9282179..aa8c2bd 100644
  /* TODO: Taken from inspector, we should get that from the widgets too */
  #define THUMB_MARGIN 4 /* px */
  
-@@ -813,6 +858,7 @@ phosh_home_class_init (PhoshHomeClass *klass)
+@@ -833,6 +878,7 @@ phosh_home_class_init (PhoshHomeClass *klass)
  
    gtk_widget_class_set_template_from_resource (widget_class,
                                                 "/mobi/phosh/ui/home.ui");
@@ -88,16 +92,16 @@ index 9282179..aa8c2bd 100644
    gtk_widget_class_bind_template_child (widget_class, PhoshHome, click_gesture);
    gtk_widget_class_bind_template_child (widget_class, PhoshHome, evbox_home_bar);
    gtk_widget_class_bind_template_child (widget_class, PhoshHome, home_bar);
-@@ -823,6 +869,7 @@ phosh_home_class_init (PhoshHomeClass *klass)
-   gtk_widget_class_bind_template_callback (widget_class, fold_cb);
+@@ -843,6 +889,7 @@ phosh_home_class_init (PhoshHomeClass *klass)
    gtk_widget_class_bind_template_callback (widget_class, on_activity_raised);
+   gtk_widget_class_bind_template_callback (widget_class, on_activity_launched);
    gtk_widget_class_bind_template_callback (widget_class, on_home_released);
 +  gtk_widget_class_bind_template_callback (widget_class, on_home_bar_drag_end);
    gtk_widget_class_bind_template_callback (widget_class, on_has_activities_changed);
    gtk_widget_class_bind_template_callback (widget_class, on_powerbar_pressed);
    gtk_widget_class_bind_template_callback (widget_class, on_powerbar_action_started);
 diff --git a/src/ui/home.ui b/src/ui/home.ui
-index 630e5b3..13a2989 100644
+index dc8ac4b..bbeea40 100644
 --- a/src/ui/home.ui
 +++ b/src/ui/home.ui
 @@ -67,6 +67,10 @@
@@ -111,3 +115,6 @@ index 630e5b3..13a2989 100644
    <object class="GtkGestureLongPress" id="osk_toggle_long_press">
      <property name="widget">powerbar</property>
      <signal name="begin" handler="on_powerbar_action_started" swapped="true"/>
+-- 
+2.43.0
+

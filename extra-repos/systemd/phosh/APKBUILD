@@ -5,9 +5,9 @@
 # Co-Maintainer: Achill Gilgenast <achill@achill.org>
 maintainer="Stefan Hansson <newbyte@postmarketos.org>"
 pkgname=phosh
-_pkgver=0.58.0
+_pkgver=0.59.0
 pkgver=9999$_pkgver
-pkgrel=10
+pkgrel=100
 pkgdesc="Wayland shell for GNOME on mobile devices"
 # armhf: blocked by gnome-shell-schemas
 arch="all !armhf"
@@ -29,13 +29,14 @@ depends="
 	gsettings-desktop-schemas
 	phoc
 	phosh-keyboard
+	slurp
 	xwayland
 	"
 makedepends="
 	$depends
 	appstream-dev
 	callaudiod-dev
-	systemd-dev
+	dconf-dev
 	evince-dev
 	evolution-data-server-dev
 	feedbackd-dev
@@ -54,10 +55,12 @@ makedepends="
 	meson
 	modemmanager-dev
 	networkmanager-dev
+	pipewire-dev
 	polkit-dev
 	pulseaudio-dev
 	py3-docutils
 	qrcodegen-dev
+	systemd-dev
 	upower-dev
 	wayland-dev
 	wayland-protocols
@@ -78,6 +81,7 @@ subpackages="
 	$pkgname-systemd
 	"
 source="https://sources.phosh.mobi/releases/phosh/phosh-${_pkgver/_/.}.tar.xz
+	firefox-esr.patch
 	0001-home-switch-apps-by-swiping-along-the-home-bar.patch
 	0002-brightness-manager-update-the-backlight-in-small-steps.patch
 	0003-rotation-manager-do-not-lose-orientation-changes-during-a-rotation.patch
@@ -85,7 +89,7 @@ source="https://sources.phosh.mobi/releases/phosh/phosh-${_pkgver/_/.}.tar.xz
 	0005-rotation-manager-fetch-the-current-orientation-after-claiming.patch
 	0006-home-slide-apps-in-and-out-when-switching-along-the-home-bar.patch
 	0007-gnome-shell-manager-use-the-volume-keys-as-the-camera-shutter.patch
-"
+	"
 builddir="$srcdir/$pkgname-${_pkgver/_/.}"
 somask="libphoshsearch.so"
 # crossdirect was disabled because the ARMv7 cross compiler crashes internally
@@ -136,12 +140,13 @@ schemas() {
 }
 
 sha512sums="
-df60a8e161b271bf14c477d589d00759e06b003f8ed0fb21120eff9ddfd1880d9bf0b38867376b7d6d5035147d7940b7645efa60b7efc6f0a9d646fbbf03e95d  phosh-0.58.0.tar.xz
-81f076ec02e3ce3bb1bc1094217a651182d4033c05a231e0c8fd4657142cb80200d9d270073f451a8b66b0794442818ef1347426df1527f952b117ed52fad05a  0001-home-switch-apps-by-swiping-along-the-home-bar.patch
-a00047a90133bb2a4e98085f6e737bcba742fc57f0c9052d734c8f474e1f393601bc0ce584374fc37a7af3a587a96d89ed8732dfe60a3cca7a376f4b366271af  0002-brightness-manager-update-the-backlight-in-small-steps.patch
-0c469408a0a32cd2e47bad6959dbe8e62ff563d679fe88b17752b1d87b13f5ee1b8dfd75af14874350b5c903d005758e427f09e65d5e6b00eb333139d32150c5  0003-rotation-manager-do-not-lose-orientation-changes-during-a-rotation.patch
-e497b290a60db3fb679559ed81ee164653c22c0212b561702271d6cb01cb8071df56a0d05d872bdda98aab53664f4f9cd7bd7c47bb461720fe3d463d50806d8a  0004-home-open-the-overview-after-dragging-up-an-eighth-of-the-screen.patch
+dbbe0149092f350c7eda01c12a4729c7b36e38ae782ed79adcf30825f8a0bf06efc3b7d40ba1d50e039427fc6ef97dd6663538882cb8e3d1ae426a0e3a9aadac  phosh-0.59.0.tar.xz
+39e21e33c46611a70261152e6ed529b5861eb3199a2734246d210883277628cc8727fae25e044f52fed0c14085f66bea3cd53b4c4daa6f7e4ee9a331994beefc  firefox-esr.patch
+ed724febfc27cd4102610eb8a2366e014b1fbebdd111a4bab3782a9bafd64456fa6df9d6bf9d967254735807cc05f3d16f31113687703eb9d0ba6c6f0b7dd6e1  0001-home-switch-apps-by-swiping-along-the-home-bar.patch
+876216f6c2d58f6a7797c6cdba2a3574afc4e2a1c8ce8d695b40f0ea8a7704bb0db662069b4b970133fbf18a36f2620fbbb26be211d5962c5f3e19f32ebc6e92  0002-brightness-manager-update-the-backlight-in-small-steps.patch
+918cd7c7dd18104758d1f31e4968e4c7a34ba6f68fd00088f0e3c2577c5fb36fa8d40fd581772b00e4abd4e6ebccf8ae80ea0992d30c44febf27153f4835a13e  0003-rotation-manager-do-not-lose-orientation-changes-during-a-rotation.patch
+a85e0a268a37e8ce62ada5905d26c303a626bcb8b27c963a21ee59e23f35eec966fa26c1ee169c80bc3da9e78dda8793e68b34759c82981797e50e434f9ea1d2  0004-home-open-the-overview-after-dragging-up-an-eighth-of-the-screen.patch
 a109d4d17595fa62e582436c3782d0d18ca7b83b0fbd8a39d45dc9a99722ac42529baedd140b710a06d6afe5ddc368e3a8499b3884dd193a4a4978edcc91df20  0005-rotation-manager-fetch-the-current-orientation-after-claiming.patch
-5769cd6e320b23aba1a0771a1aa592ef5030c4c81f4fff36af1395a5564d499a70e1cabc16587bbb35c77a1edd4eefef29c0fd1a684985a301d184b2820bc352  0006-home-slide-apps-in-and-out-when-switching-along-the-home-bar.patch
+679976acec809bec57272c5117155e776af6bd462b59580dea43ed6fef9f29ecc6dd75eb5ef5da86144bb122fa0c8f8ed55dd5f4fc2b79616bb54bd3326a184e  0006-home-slide-apps-in-and-out-when-switching-along-the-home-bar.patch
 efb322c7c3fd4a9e49d82ddf09a34b1748228182db29e9919df53e61d4e134a8ca3793461e181e409432c8660fcba3de8d5029d2bf5728981b0e21d28e489183  0007-gnome-shell-manager-use-the-volume-keys-as-the-camera-shutter.patch
 "

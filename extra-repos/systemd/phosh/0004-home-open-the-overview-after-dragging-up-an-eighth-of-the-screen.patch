@@ -11,12 +11,12 @@ to an eighth.
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/src/home.c b/src/home.c
-index aa8c2bd..a86342d 100644
+index e434a68..b4ab04a 100644
 --- a/src/home.c
 +++ b/src/home.c
-@@ -36,7 +36,12 @@
+@@ -35,7 +35,12 @@
  
- #define PHOSH_SETTINGS "sm.puri.phosh"
+ #define PHOSH_SETTINGS "mobi.phosh.shell"
  
 -#define PHOSH_HOME_DRAG_THRESHOLD 0.3
 +/*
