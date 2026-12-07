@@ -13,7 +13,7 @@ official postmarketOS project and has not been reviewed upstream.
 | Recipe | Version | What it changes |
 |---|---|---|
 | `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r18 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture and a storage hang |
-| `temp/libcamera` | 99990.7.2-r19 | Autofocus and image quality in the software ISP, and tuning files |
+| `temp/libcamera` | 99990.7.2-r20 | Autofocus and image quality in the software ISP, and tuning files |
 | `temp/snapshot` | 51.0-r102 | Snapshot camera app that uses the full field of view, follows rotation and opens captures in the image viewer |
 | `extra-repos/systemd/phosh` | 0.58.0-r2 | Switch apps by swiping left or right along the home bar; fade auto brightness changes smoothly |
 
@@ -45,7 +45,9 @@ Kernel:
 libcamera:
 
 - Contrast and phase detection autofocus in the simple pipeline's software ISP
-- Faster exposure control, tunable exposure target and frame length control
+- Auto exposure that computes the needed exposure from the full histogram and
+  fades to it over a few frames instead of jumping, a tunable exposure target
+  and frame length control
 - Auto white balance that ignores saturated samples
 - Grid based local tone mapping
 - Fixes to the GPU debayer's statistics and RAW10 handling

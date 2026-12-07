@@ -1,0 +1,401 @@
+From f4057cc9634ec80952e54b372dc31585efc2707d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 14:05:44 +0100
+Subject: [PATCH] ipa: simple: agc: Converge in one step and ramp the exposure
+ per frame
+
+The AGC derived its correction from the five-bin MSV, which is too coarse
+to tell how far off the exposure is, so it needed several statistics
+periods to converge. Each correction was also applied in a single frame,
+so the image brightness changed in visible steps every four frames.
+
+Measure the mean of the full histogram above the black level instead.
+The histogram is linear, so the mean scales with the exposure and the
+needed total exposure (exposure lines times gain) follows directly from
+the exposure of the measured frame. Correct 80 % of the error per
+update, so that inexact sensor control delays do not cause oscillation.
+
+Sensor controls are set on every frame, so move the total exposure 35 %
+of the remaining log distance towards the target on each frame rather
+than jumping. Split the total into exposure first, extending the frame
+up to the maximum frame duration, then gain. Rounding the exposure down
+and making up the rest with gain also avoids steps at short exposures.
+
+The tuned MSV target keeps its meaning: the MSV is about five times the
+normalised mean plus one half.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+ src/ipa/simple/algorithms/agc.cpp | 265 +++++++++++++-----------------
+ src/ipa/simple/algorithms/agc.h   |   3 +-
+ src/ipa/simple/ipa_context.cpp    |   6 +
+ src/ipa/simple/ipa_context.h      |   2 +
+ 4 files changed, 120 insertions(+), 156 deletions(-)
+
+diff --git a/src/ipa/simple/algorithms/agc.cpp b/src/ipa/simple/algorithms/agc.cpp
+index 5a364c8..492e29e 100644
+--- a/src/ipa/simple/algorithms/agc.cpp
++++ b/src/ipa/simple/algorithms/agc.cpp
+@@ -36,35 +36,36 @@ static constexpr unsigned int kExposureBinsCount = 5;
+ static constexpr float kExposureOptimal = kExposureBinsCount / 2.0;
+ 
+ /*
+- * This implements the hysteresis for the exposure adjustment.
+- * It is small enough to have the exposure close to the optimal, and is big
+- * enough to prevent the exposure from wobbling around the optimal value.
++ * Margin that keeps the tuned exposure target away from the ends of the MSV
++ * range.
+  */
+ static constexpr float kExposureSatisfactory = 0.1;
+ 
+ /*
+- * Log-domain gain for exposure/gain adjustment. Maps the MSV error to a
+- * multiplicative correction factor:
+- *
+- *   factor = 2 ^ (kExpLogGain * error)
+- *
+- * With kExpLogGain = 0.5:
+- *   - max error ~2.5 -> factor 2.38
+- *   - error 1.0      -> factor 1.41
+- *   - error 0.3      -> factor 1.11
+- *
+- * Statistics are only produced every few frames, so a proportional step
+- * of a few percent takes seconds to adapt to a scene change; this converges
+- * in a few statistics periods while staying gentle near the target.
++ * The exposure is adjusted in the log2 domain. Errors below the dead band
++ * are ignored, so that noise in the statistics does not keep the exposure
++ * moving.
+  */
+-static constexpr float kExpLogGain = 0.5;
++static constexpr double kDeadBand = 0.1;
+ 
+ /*
+- * Bounds of the multiplicative step, to limit overshoot when the scene
+- * changes dramatically.
++ * Fraction of the measured error corrected per statistics update. Slightly
++ * below one, so that sensor control delays that are not exactly known do not
++ * make the exposure overshoot and oscillate.
+  */
+-static constexpr float kExpMinFactor = 0.25;
+-static constexpr float kExpMaxFactor = 4.0;
++static constexpr double kCorrection = 0.8;
++
++/* Largest correction per statistics update, in log2 units (4x). */
++static constexpr double kMaxCorrection = 2.0;
++
++/*
++ * Statistics are only computed every few frames, but the sensor controls are
++ * set on every frame. Instead of jumping to a new exposure in one frame, move
++ * the total exposure a fraction of the remaining distance towards the target
++ * on every frame. This gives a smooth change that still completes in a few
++ * frames.
++ */
++static constexpr double kRampRate = 0.35;
+ 
+ Agc::Agc()
+ 	: exposureTarget_(kExposureOptimal)
+@@ -84,99 +85,36 @@ int Agc::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningData)
+ 	return 0;
+ }
+ 
+-void Agc::updateExposure(IPAContext &context, IPAFrameContext &frameContext, double exposureMSV)
++/*
++ * Split a total exposure (exposure lines times analogue gain) into exposure,
++ * gain and frame length. Exposure is preferred over gain, extending the frame
++ * up to the maximum frame duration. Rounding the exposure down and making up
++ * the difference with the finer grained gain avoids visible steps at short
++ * exposure times.
++ */
++void Agc::applyTotal(IPAContext &context, IPAFrameContext &frameContext, double total)
+ {
+-	int32_t &exposure = frameContext.sensor.exposure;
+-	double &again = frameContext.sensor.gain;
+-	int32_t &vblank = frameContext.sensor.vblank;
+-
+-	double error = exposureTarget_ - exposureMSV;
+-
+-	if (std::abs(error) <= kExposureSatisfactory)
+-		return;
+-
+-	/*
+-	 * Compute a multiplicative correction that grows exponentially with
+-	 * the MSV error, so that large errors are corrected in a few steps
+-	 * while small ones still get gentle adjustments. The sign of the error
+-	 * determines the direction: positive means too dark (increase),
+-	 * negative means too bright (decrease).
+-	 */
+-	const float factor = std::clamp(std::exp2(static_cast<float>(error) * kExpLogGain),
+-					kExpMinFactor, kExpMaxFactor);
+ 	const auto &cfg = context.configuration.agc;
++	const int32_t exposureLimit = cfg.vblank
++		? cfg.frameLengthMax - cfg.exposureMargin
++		: cfg.exposureMax;
+ 
+-	/* Longest exposure the given VBLANK allows. */
+-	auto exposureLimit = [&](int32_t vb) {
+-		return cfg.vblank ? cfg.frameHeight + vb - cfg.exposureMargin
+-				  : cfg.exposureMax;
+-	};
+-
+-	if (factor > 1.0f) {
+-		/*
+-		 * Scene too dark: increase exposure first, extending the frame
+-		 * length up to the maximum frame duration if needed, and apply
+-		 * whatever is left of the correction to the gain.
+-		 */
+-		const double wanted = exposure * factor;
+-		if (cfg.vblank && wanted > exposureLimit(vblank)) {
+-			const int32_t frameLength = std::clamp(
+-				static_cast<int32_t>(std::ceil(wanted)) + cfg.exposureMargin,
+-				cfg.frameHeight + vblank, cfg.frameLengthMax);
+-			vblank = frameLength - cfg.frameHeight;
+-		}
+-
+-		const int32_t nextExposure = std::clamp(
+-			std::max(static_cast<int32_t>(wanted), exposure + 1),
+-			cfg.exposureMin, exposureLimit(vblank));
+-		const double rest = factor * exposure / nextExposure;
+-		exposure = nextExposure;
+-
+-		if (rest > 1.0) {
+-			double next = again * rest;
+-			if (next - again < cfg.againMinStep)
+-				next = again + cfg.againMinStep;
+-			again = next;
+-		}
+-	} else {
+-		/*
+-		 * Scene too bright: decrease gain first, down to unity, and
+-		 * apply the rest of the correction to the exposure.
+-		 */
+-		double rest = factor;
+-		if (again > cfg.again10) {
+-			double next = std::max(again * factor, cfg.again10);
+-			if (again - next < cfg.againMinStep)
+-				next = std::max(again - cfg.againMinStep, cfg.again10);
+-			rest = factor * again / next;
+-			again = next;
+-		}
+-
+-		if (rest < 1.0) {
+-			int32_t next = static_cast<int32_t>(exposure * rest);
+-			exposure = std::min(next, exposure - 1);
+-		}
+-
+-		/* Shrink the frame again, back to the mode's default length. */
+-		if (cfg.vblank)
+-			vblank = std::clamp(exposure + cfg.exposureMargin - cfg.frameHeight,
+-					    cfg.vblankDefault, vblank);
+-	}
++	int32_t exposure = std::clamp(static_cast<int32_t>(total / cfg.again10),
++				      cfg.exposureMin, exposureLimit);
++	double again = std::clamp(total / exposure, cfg.againMin, cfg.againMax);
++	int32_t vblank = frameContext.sensor.vblank;
+ 
+-	exposure = std::clamp(exposure, context.configuration.agc.exposureMin,
+-			      exposureLimit(vblank));
+-	again = std::clamp(again, context.configuration.agc.againMin,
+-			   context.configuration.agc.againMax);
++	if (cfg.vblank)
++		vblank = std::clamp(exposure + cfg.exposureMargin - cfg.frameHeight,
++				    cfg.vblankDefault, cfg.frameLengthMax - cfg.frameHeight);
++
++	frameContext.sensor.exposure = exposure;
++	frameContext.sensor.gain = again;
++	frameContext.sensor.vblank = vblank;
+ 
+ 	context.activeState.agc.exposure = exposure;
+ 	context.activeState.agc.again = again;
+ 	context.activeState.agc.vblank = vblank;
+-
+-	LOG(IPASoftExposure, Debug)
+-		<< "exposureMSV " << exposureMSV
+-		<< " error " << error << " factor " << factor
+-		<< " exp " << exposure << " again " << again
+-		<< " vblank " << vblank;
+ }
+ 
+ void Agc::process(IPAContext &context,
+@@ -185,68 +123,85 @@ void Agc::process(IPAContext &context,
+ 		  const SwIspStats *stats,
+ 		  ControlList &metadata)
+ {
+-	utils::Duration exposureTime =
+-		context.configuration.agc.lineDuration * frameContext.sensor.exposure;
++	const auto &cfg = context.configuration.agc;
++	auto &state = context.activeState.agc;
++
++	utils::Duration exposureTime = cfg.lineDuration * frameContext.sensor.exposure;
+ 	metadata.set(controls::ExposureTime, exposureTime.get<std::micro>());
+ 	metadata.set(controls::AnalogueGain, frameContext.sensor.gain);
+ 
+-	if (!context.activeState.agc.valid) {
+-		/*
+-		 * Init active-state from sensor values in case updateExposure()
+-		 * does not run for the first frame.
+-		 */
+-		context.activeState.agc.exposure = frameContext.sensor.exposure;
+-		context.activeState.agc.again = frameContext.sensor.gain;
+-		context.activeState.agc.vblank = frameContext.sensor.vblank;
+-		context.activeState.agc.valid = true;
+-	}
++	/* The total exposure in effect for this frame. */
++	const double measuredTotal = frameContext.sensor.exposure * frameContext.sensor.gain;
+ 
+-	if (!stats->valid) {
+-		/*
+-		 * Use the new exposure and gain values calculated the last time
+-		 * there were valid stats.
+-		 */
+-		frameContext.sensor.exposure = context.activeState.agc.exposure;
+-		frameContext.sensor.gain = context.activeState.agc.again;
+-		frameContext.sensor.vblank = context.activeState.agc.vblank;
+-		return;
++	if (!state.valid) {
++		state.total = measuredTotal;
++		state.target = measuredTotal;
++		state.valid = true;
+ 	}
+ 
++	if (stats->valid)
++		updateTarget(context, stats, measuredTotal);
++
++	/* Move a fraction of the way towards the target, in the log domain. */
++	const double distance = std::log2(state.target / state.total);
++	if (std::abs(distance) < 0.01)
++		state.total = state.target;
++	else
++		state.total *= std::exp2(distance * kRampRate);
++
++	applyTotal(context, frameContext, state.total);
++}
++
++void Agc::updateTarget(IPAContext &context, const SwIspStats *stats, double measuredTotal)
++{
++	const auto &cfg = context.configuration.agc;
++	auto &state = context.activeState.agc;
++
+ 	/*
+-	 * Calculate Mean Sample Value (MSV) according to formula from:
+-	 * https://www.araa.asn.au/acra/acra2007/papers/paper84final.pdf
++	 * Mean of the linear histogram above the black level, normalised to
++	 * [0, 1]. The full histogram resolution is used rather than the five
++	 * MSV bins, so that the mean scales with the exposure and the needed
++	 * correction can be computed directly.
+ 	 */
+ 	const auto &histogram = stats->yHistogram;
+-	const unsigned int blackLevelHistIdx =
+-		context.activeState.blc.level / (256 / SwIspStats::kYHistogramSize);
+-	const unsigned int histogramSize =
+-		SwIspStats::kYHistogramSize - blackLevelHistIdx;
+-	const unsigned int yHistValsPerBin = histogramSize / kExposureBinsCount;
+-	const unsigned int yHistValsPerBinMod =
+-		histogramSize / (histogramSize % kExposureBinsCount + 1);
+-	int exposureBins[kExposureBinsCount] = {};
+-	unsigned int denom = 0;
+-	unsigned int num = 0;
+-
+-	if (yHistValsPerBin == 0) {
+-		LOG(IPASoftExposure, Debug)
+-			<< "Not adjusting exposure due to insufficient histogram data";
+-		return;
++	const unsigned int blackIdx = std::min<unsigned int>(
++		context.activeState.blc.level / (256 / SwIspStats::kYHistogramSize),
++		SwIspStats::kYHistogramSize - 1);
++	const unsigned int size = SwIspStats::kYHistogramSize - blackIdx;
++	double sum = 0, count = 0;
++
++	for (unsigned int i = 0; i < size; i++) {
++		sum += histogram[blackIdx + i] * (i + 0.5);
++		count += histogram[blackIdx + i];
+ 	}
+ 
+-	for (unsigned int i = 0; i < histogramSize; i++) {
+-		unsigned int idx = (i - (i / yHistValsPerBinMod)) / yHistValsPerBin;
+-		exposureBins[idx] += histogram[blackLevelHistIdx + i];
+-	}
++	if (count == 0)
++		return;
+ 
+-	for (unsigned int i = 0; i < kExposureBinsCount; i++) {
+-		LOG(IPASoftExposure, Debug) << i << ": " << exposureBins[i];
+-		denom += exposureBins[i];
+-		num += exposureBins[i] * (i + 1);
+-	}
++	/*
++	 * The MSV of the five bins is about five times the normalised mean
++	 * plus one half, so the tuned MSV target keeps its meaning.
++	 */
++	const double mean = std::max(sum / count / size, 1e-3);
++	const double targetMean = (exposureTarget_ - 0.5) / kExposureBinsCount;
++	const double error = std::log2(targetMean / mean);
++
++	LOG(IPASoftExposure, Debug)
++		<< "mean " << mean << " (MSV " << mean * kExposureBinsCount + 0.5
++		<< ") error " << error << " total " << measuredTotal;
++
++	if (std::abs(error) <= kDeadBand)
++		return;
++
++	const int32_t exposureLimit = cfg.vblank
++		? cfg.frameLengthMax - cfg.exposureMargin
++		: cfg.exposureMax;
++	const double correction = std::clamp(error * kCorrection,
++					     -kMaxCorrection, kMaxCorrection);
+ 
+-	float exposureMSV = (denom == 0 ? 0 : static_cast<float>(num) / denom);
+-	updateExposure(context, frameContext, exposureMSV);
++	state.target = std::clamp(measuredTotal * std::exp2(correction),
++				  cfg.exposureMin * cfg.againMin,
++				  exposureLimit * cfg.againMax);
+ }
+ 
+ REGISTER_IPA_ALGORITHM(Agc, "Agc")
+diff --git a/src/ipa/simple/algorithms/agc.h b/src/ipa/simple/algorithms/agc.h
+index 8d3d2f6..ce60012 100644
+--- a/src/ipa/simple/algorithms/agc.h
++++ b/src/ipa/simple/algorithms/agc.h
+@@ -27,7 +27,8 @@ public:
+ 		     ControlList &metadata) override;
+ 
+ private:
+-	void updateExposure(IPAContext &context, IPAFrameContext &frameContext, double exposureMSV);
++	void applyTotal(IPAContext &context, IPAFrameContext &frameContext, double total);
++	void updateTarget(IPAContext &context, const SwIspStats *stats, double measuredTotal);
+ 
+ 	double exposureTarget_;
+ };
+diff --git a/src/ipa/simple/ipa_context.cpp b/src/ipa/simple/ipa_context.cpp
+index 3f94bbe..7f0e752 100644
+--- a/src/ipa/simple/ipa_context.cpp
++++ b/src/ipa/simple/ipa_context.cpp
+@@ -86,6 +86,12 @@ namespace libcamera::ipa::soft {
+  *
+  * \var IPAActiveState::agc.again
+  * \brief Current analog gain value
++ *
++ * \var IPAActiveState::agc.total
++ * \brief Total exposure (exposure lines times gain) currently set
++ *
++ * \var IPAActiveState::agc.target
++ * \brief Total exposure the AGC is moving towards
+  */
+ 
+ /**
+diff --git a/src/ipa/simple/ipa_context.h b/src/ipa/simple/ipa_context.h
+index 4d39ea5..91a7dc6 100644
+--- a/src/ipa/simple/ipa_context.h
++++ b/src/ipa/simple/ipa_context.h
+@@ -49,6 +49,8 @@ struct IPAActiveState {
+ 		int32_t exposure;
+ 		double again;
+ 		int32_t vblank;
++		double total;
++		double target;
+ 		bool valid;
+ 	} agc;
+ 
+-- 
+2.43.0
+
