@@ -7,7 +7,7 @@ maintainer="Stefan Hansson <newbyte@postmarketos.org>"
 pkgname=phosh
 _pkgver=0.58.0
 pkgver=9999$_pkgver
-pkgrel=1
+pkgrel=2
 pkgdesc="Wayland shell for GNOME on mobile devices"
 # armhf: blocked by gnome-shell-schemas
 arch="all !armhf"
@@ -79,6 +79,7 @@ subpackages="
 	"
 source="https://sources.phosh.mobi/releases/phosh/phosh-${_pkgver/_/.}.tar.xz
 	0001-home-switch-apps-by-swiping-along-the-home-bar.patch
+	0002-brightness-manager-update-the-backlight-in-small-steps.patch
 "
 builddir="$srcdir/$pkgname-${_pkgver/_/.}"
 somask="libphoshsearch.so"
@@ -130,4 +131,5 @@ schemas() {
 sha512sums="
 df60a8e161b271bf14c477d589d00759e06b003f8ed0fb21120eff9ddfd1880d9bf0b38867376b7d6d5035147d7940b7645efa60b7efc6f0a9d646fbbf03e95d  phosh-0.58.0.tar.xz
 81f076ec02e3ce3bb1bc1094217a651182d4033c05a231e0c8fd4657142cb80200d9d270073f451a8b66b0794442818ef1347426df1527f952b117ed52fad05a  0001-home-switch-apps-by-swiping-along-the-home-bar.patch
+a00047a90133bb2a4e98085f6e737bcba742fc57f0c9052d734c8f474e1f393601bc0ce584374fc37a7af3a587a96d89ed8732dfe60a3cca7a376f4b366271af  0002-brightness-manager-update-the-backlight-in-small-steps.patch
 "

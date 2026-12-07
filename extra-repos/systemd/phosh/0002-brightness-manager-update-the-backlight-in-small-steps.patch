@@ -1,0 +1,78 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] brightness-manager: Update the backlight in small steps
+ during auto brightness transitions
+
+Auto brightness transitions changed the relative brightness by 0.025
+every 150 ms (up) or 400 ms (down). On the logarithmic backlight curve
+of the OnePlus 6T panel (levels 10 to 1023) that is a jump of about
+12 % to 20 % in light output per step, visible as distinct steps,
+especially when getting darker.
+
+Keep the speed and duration of a transition unchanged but update the
+backlight every 20 ms, so each update changes the light output by
+about 1 % to 2 %.
+
+---
+ src/brightness-manager.c | 23 +++++++++++++++--------
+ 1 file changed, 15 insertions(+), 8 deletions(-)
+
+--- a/src/brightness-manager.c
++++ b/src/brightness-manager.c
+@@ -97,6 +97,18 @@
+                          G_IMPLEMENT_INTERFACE (PHOSH_DBUS_TYPE_BRIGHTNESS,
+                                                 phosh_brightness_manager_brightness_init))
+ 
++/* Human eye adapts faster to higher brightness values. The intervals
++ * set the speed of a transition: the time it takes to change the
++ * relative brightness by AUTO_STEP_CHANGE. */
++#define AUTO_UP_INTERVAL   150 /* ms */
++#define AUTO_DOWN_INTERVAL 400 /* ms */
++#define AUTO_MAX_DURATION  4000 /* ms */
++#define AUTO_STEP_CHANGE   0.025
++/* How often the backlight is updated during a transition. Changing it
++ * in AUTO_STEP_CHANGE steps is visible as distinct jumps, so update in
++ * small steps at about display refresh rate instead. */
++#define AUTO_TICK_INTERVAL 20 /* ms */
++
+ /* https://en.wikipedia.org/wiki/Smoothstep */
+ static double
+ smoothstep (float t)
+@@ -111,7 +123,7 @@
+   PhoshBrightnessManager *self = user_data;
+   double next, current, smooth;
+ 
+-  self->transition.elapsed += self->transition.interval;
++  self->transition.elapsed += AUTO_TICK_INTERVAL;
+   current = phosh_backlight_get_relative (self->backlight);
+   smooth = smoothstep (CLAMP (self->transition.elapsed / self->transition.duration, 0.0, 1.0));
+   next = self->transition.start + (self->transition.target - self->transition.start) * smooth;
+@@ -137,11 +149,6 @@
+   return G_SOURCE_REMOVE;
+ }
+ 
+-/* Human eye adapts faster to higher brightness values */
+-#define AUTO_UP_INTERVAL   150 /* ms */
+-#define AUTO_DOWN_INTERVAL 400 /* ms */
+-#define AUTO_MAX_DURATION  4000 /* ms */
+-#define AUTO_STEP_CHANGE   0.025
+ 
+ static void
+ transition_to_brightness (PhoshBrightnessManager *self, double target)
+@@ -159,7 +166,7 @@
+ 
+   self->transition.elapsed = 0;
+   self->transition.start = current;
+-  steps = ceil (ABS (self->transition.target - self->transition.start) / 0.025);
++  steps = ceil (ABS (self->transition.target - self->transition.start) / AUTO_STEP_CHANGE);
+   if (steps * self->transition.interval > AUTO_MAX_DURATION) {
+     g_debug ("Limiting max transition duration from %.0fms to %dms",
+              steps * self->transition.interval, AUTO_MAX_DURATION);
+@@ -170,7 +177,7 @@
+   g_debug ("Starting auto brightness transition from %.2f to %.2f, duration: %.2fms",
+            self->transition.start, self->transition.target, self->transition.duration);
+ 
+-  self->transition.id = g_timeout_add (self->transition.interval, on_transition_step, self);
++  self->transition.id = g_timeout_add (AUTO_TICK_INTERVAL, on_transition_step, self);
+ }
+ 
+ 

@@ -15,7 +15,7 @@ official postmarketOS project and has not been reviewed upstream.
 | `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r18 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture and a storage hang |
 | `temp/libcamera` | 99990.7.2-r19 | Autofocus and image quality in the software ISP, and tuning files |
 | `temp/snapshot` | 51.0-r102 | Snapshot camera app that uses the full field of view, follows rotation and opens captures in the image viewer |
-| `extra-repos/systemd/phosh` | 0.58.0-r1 | Switch apps by swiping left or right along the home bar |
+| `extra-repos/systemd/phosh` | 0.58.0-r2 | Switch apps by swiping left or right along the home bar; fade auto brightness changes smoothly |
 
 ## Cameras
 
@@ -150,6 +150,11 @@ next. Dragging up still opens the overview. Install the `phosh-systemd`
 subpackage together with `phosh`, otherwise the session has no shell unit and
 login hangs at the spinner.
 
+With automatic brightness on, phosh moved the backlight to a new level in
+visible jumps of 12-20 % in light output, one every 150 ms when getting brighter
+and every 400 ms when getting darker. It now updates the backlight every 20 ms,
+so the change is a smooth fade of the same length.
+
 ## Building
 
 With [pmbootstrap](https://docs.postmarketos.org/pmbootstrap/), copy a recipe
@@ -157,10 +162,14 @@ over the same folder in your pmaports checkout, then build it:
 
 ```sh
 pmbootstrap build linux-postmarketos-qcom-sdm845
-pmbootstrap build libcamera
-pmbootstrap build snapshot
-pmbootstrap build phosh
+pmbootstrap build --arch aarch64 libcamera
+pmbootstrap build --arch aarch64 snapshot
+pmbootstrap build --arch aarch64 phosh
 ```
+
+Packages other than the kernel need `--arch aarch64` when built on an x86 PC,
+otherwise pmbootstrap builds them for the PC. phosh lands in
+`packages/systemd-edge/aarch64/` in pmbootstrap's work folder.
 
 Installing the kernel flashes the boot partition, so make sure you can recover
 the phone with fastboot first. The packages' version numbers are bumped locally,
