@@ -7,7 +7,7 @@ maintainer="Stefan Hansson <newbyte@postmarketos.org>"
 pkgname=phosh
 _pkgver=0.58.0
 pkgver=9999$_pkgver
-pkgrel=8
+pkgrel=9
 pkgdesc="Wayland shell for GNOME on mobile devices"
 # armhf: blocked by gnome-shell-schemas
 arch="all !armhf"
@@ -81,8 +81,9 @@ source="https://sources.phosh.mobi/releases/phosh/phosh-${_pkgver/_/.}.tar.xz
 	0001-home-switch-apps-by-swiping-along-the-home-bar.patch
 	0002-brightness-manager-update-the-backlight-in-small-steps.patch
 	0003-rotation-manager-do-not-lose-orientation-changes-during-a-rotation.patch
-	0004-home-open-the-overview-after-dragging-up-a-sixth-of-the-screen.patch
+	0004-home-open-the-overview-after-dragging-up-an-eighth-of-the-screen.patch
 	0005-rotation-manager-fetch-the-current-orientation-after-claiming.patch
+	0006-home-slide-apps-in-and-out-when-switching-along-the-home-bar.patch
 "
 builddir="$srcdir/$pkgname-${_pkgver/_/.}"
 somask="libphoshsearch.so"
@@ -138,6 +139,7 @@ df60a8e161b271bf14c477d589d00759e06b003f8ed0fb21120eff9ddfd1880d9bf0b38867376b7d
 81f076ec02e3ce3bb1bc1094217a651182d4033c05a231e0c8fd4657142cb80200d9d270073f451a8b66b0794442818ef1347426df1527f952b117ed52fad05a  0001-home-switch-apps-by-swiping-along-the-home-bar.patch
 a00047a90133bb2a4e98085f6e737bcba742fc57f0c9052d734c8f474e1f393601bc0ce584374fc37a7af3a587a96d89ed8732dfe60a3cca7a376f4b366271af  0002-brightness-manager-update-the-backlight-in-small-steps.patch
 0c469408a0a32cd2e47bad6959dbe8e62ff563d679fe88b17752b1d87b13f5ee1b8dfd75af14874350b5c903d005758e427f09e65d5e6b00eb333139d32150c5  0003-rotation-manager-do-not-lose-orientation-changes-during-a-rotation.patch
-5c324ce61d5083295141707b4f44d56e86e039cb57f570811f7535fdd9562ae46aea566297b870e3abb4c19ad9181e6ed3dd0fe879c99c093903efc1e87d67ea  0004-home-open-the-overview-after-dragging-up-a-sixth-of-the-screen.patch
+e497b290a60db3fb679559ed81ee164653c22c0212b561702271d6cb01cb8071df56a0d05d872bdda98aab53664f4f9cd7bd7c47bb461720fe3d463d50806d8a  0004-home-open-the-overview-after-dragging-up-an-eighth-of-the-screen.patch
 a109d4d17595fa62e582436c3782d0d18ca7b83b0fbd8a39d45dc9a99722ac42529baedd140b710a06d6afe5ddc368e3a8499b3884dd193a4a4978edcc91df20  0005-rotation-manager-fetch-the-current-orientation-after-claiming.patch
+5769cd6e320b23aba1a0771a1aa592ef5030c4c81f4fff36af1395a5564d499a70e1cabc16587bbb35c77a1edd4eefef29c0fd1a684985a301d184b2820bc352  0006-home-slide-apps-in-and-out-when-switching-along-the-home-bar.patch
 "

@@ -1,0 +1,486 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] home: Slide apps in and out when switching along the home bar
+
+Switching apps by swiping along the home bar happened only when the
+finger was lifted, without any feedback while swiping, and needed 80 px.
+
+Show a full screen overlay as soon as the swipe moves sideways: the
+current app follows the finger and the app it switches to slides in
+from the other side, using screenshots of both. On release the switch
+completes when the swipe went an eighth of the screen width or was
+flicked, otherwise the current app slides back.
+---
+ src/home.c     | 388 +++++++++++++++++++++++++++++++++++++++++++++++--
+ src/ui/home.ui |   2 +
+ 2 files changed, 375 insertions(+), 15 deletions(-)
+
+diff --git a/src/home.c b/src/home.c
+index a86342d..02ad439 100644
+--- a/src/home.c
++++ b/src/home.c
+@@ -12,6 +12,7 @@
+ #include "phosh-config.h"
+ 
+ #include "activity.h"
++#include "animation.h"
+ #include "layersurface-priv.h"
+ #include "overview.h"
+ #include "home.h"
+@@ -29,6 +30,7 @@
+ #include "util.h"
+ 
+ #include <handy.h>
++#include <math.h>
+ 
+ #define KEYBINDINGS_SCHEMA_ID "org.gnome.shell.keybindings"
+ #define KEYBINDING_KEY_TOGGLE_OVERVIEW "toggle-overview"
+@@ -253,32 +255,198 @@ on_home_released (GtkButton *button, int n_press, double x, double y, GtkGesture
+     phosh_home_set_state (self, !self->state);
+ }
+ 
+-#define APP_SWITCH_DISTANCE 80 /* px */
++/* Sideways movement after which the app switch animation starts */
++#define APP_SWITCH_SLOP 12 /* px */
++/* Fraction of the screen width the swipe must travel to switch apps */
++#define APP_SWITCH_THRESHOLD (1.0 / 8)
++/* A faster swipe switches apps regardless of the distance */
++#define APP_SWITCH_FLICK_VELOCITY 0.5 /* px/ms */
++#define APP_SWITCH_DURATION 220 /* ms, for a full screen width */
++/* Keep the overlay up briefly so the compositor can show the new app */
++#define APP_SWITCH_HIDE_DELAY 120 /* ms */
+ 
+ /*
+  * Swiping along the home bar switches to the previous (right) or next
+  * (left) app. The compositor drops its own drag of the home surface
+  * once the touch moves sideways, so we see the whole swipe.
++ *
++ * While swiping, a full screen overlay shows screenshots of the current
++ * app following the finger and of the next app sliding in from the other
++ * side. On release the switch completes when the swipe went far or fast
++ * enough, otherwise the current app slides back.
+  */
++typedef struct {
++  PhoshToplevel          *toplevel;
++  PhoshToplevelThumbnail *thumbnail;
++  cairo_surface_t        *image;
++} AppSwitchSlot;
++
++enum {
++  APP_SWITCH_SLOT_CURRENT,
++  APP_SWITCH_SLOT_PREV,
++  APP_SWITCH_SLOT_NEXT,
++  APP_SWITCH_N_SLOTS,
++};
++
++typedef struct {
++  GtkWidget      *overlay;
++  AppSwitchSlot   slots[APP_SWITCH_N_SLOTS];
++  double          offset;
++  double          velocity;
++  gint64          last_time;
++  double          last_x;
++  PhoshAnimation *animation;
++  guint           hide_id;
++  int             target;
++} AppSwitch;
++
++static AppSwitch app_switch;
++
++
+ static void
+-on_home_bar_drag_end (PhoshHome *self, double offset_x, double offset_y, GtkGestureDrag *gesture)
++app_switch_clear_slot (AppSwitchSlot *slot)
+ {
+-  PhoshToplevelManager *manager;
+-  PhoshToplevel *toplevel;
+-  guint n, active = G_MAXUINT;
++  g_clear_pointer (&slot->image, cairo_surface_destroy);
++  if (slot->thumbnail)
++    g_signal_handlers_disconnect_by_data (slot->thumbnail, slot);
++  g_clear_object (&slot->thumbnail);
++  g_clear_object (&slot->toplevel);
++}
+ 
+-  g_return_if_fail (PHOSH_IS_HOME (self));
+ 
+-  if (self->state != PHOSH_HOME_STATE_FOLDED)
++static void
++app_switch_reset (void)
++{
++  g_clear_handle_id (&app_switch.hide_id, g_source_remove);
++  if (app_switch.animation)
++    phosh_animation_stop (app_switch.animation);
++  g_clear_pointer (&app_switch.animation, phosh_animation_unref);
++  for (int i = 0; i < APP_SWITCH_N_SLOTS; i++)
++    app_switch_clear_slot (&app_switch.slots[i]);
++  g_clear_pointer (&app_switch.overlay, phosh_cp_widget_destroy);
++  app_switch.offset = 0;
++  app_switch.velocity = 0;
++  app_switch.target = -1;
++}
++
++
++static void
++draw_app_switch_slot (cairo_t *cr, AppSwitchSlot *slot, double x, double y, double w, double h)
++{
++  double img_w, img_h, scale;
++
++  if (!slot->image)
++    return;
++
++  img_w = cairo_image_surface_get_width (slot->image);
++  img_h = cairo_image_surface_get_height (slot->image);
++  scale = MIN (w / img_w, h / img_h);
++
++  cairo_save (cr);
++  cairo_translate (cr, x + (w - img_w * scale) / 2, y);
++  cairo_scale (cr, scale, scale);
++  cairo_set_source_surface (cr, slot->image, 0, 0);
++  cairo_pattern_set_filter (cairo_get_source (cr), CAIRO_FILTER_BILINEAR);
++  cairo_paint (cr);
++  cairo_restore (cr);
++}
++
++
++static gboolean
++on_app_switch_draw (GtkWidget *widget, cairo_t *cr, gpointer user_data)
++{
++  PhoshShell *shell = phosh_shell_get_default ();
++  int x, y, w, h;
++  double offset = app_switch.offset;
++
++  /* Show nothing until we can show the current app */
++  if (!app_switch.slots[APP_SWITCH_SLOT_CURRENT].image)
++    return FALSE;
++
++  phosh_shell_get_usable_area (shell, &x, &y, &w, &h);
++
++  cairo_save (cr);
++  cairo_set_operator (cr, CAIRO_OPERATOR_SOURCE);
++  cairo_set_source_rgba (cr, 0, 0, 0, 0);
++  cairo_paint (cr);
++  cairo_rectangle (cr, x, y, w, h);
++  cairo_clip (cr);
++  cairo_set_source_rgb (cr, 0, 0, 0);
++  cairo_paint (cr);
++  cairo_set_operator (cr, CAIRO_OPERATOR_OVER);
++
++  draw_app_switch_slot (cr, &app_switch.slots[APP_SWITCH_SLOT_CURRENT], x + offset, y, w, h);
++  if (offset > 0)
++    draw_app_switch_slot (cr, &app_switch.slots[APP_SWITCH_SLOT_PREV], x + offset - w, y, w, h);
++  else if (offset < 0)
++    draw_app_switch_slot (cr, &app_switch.slots[APP_SWITCH_SLOT_NEXT], x + offset + w, y, w, h);
++  cairo_restore (cr);
++
++  return FALSE;
++}
++
++
++static void
++on_app_switch_thumbnail_ready (AppSwitchSlot *slot, GParamSpec *pspec, PhoshThumbnail *thumbnail)
++{
++  guint w, h, stride;
++  gpointer data;
++
++  if (!phosh_thumbnail_is_ready (thumbnail))
++    return;
++
++  data = phosh_thumbnail_get_image (thumbnail);
++  if (!data)
++    return;
++
++  phosh_thumbnail_get_size (thumbnail, &w, &h, &stride);
++  g_clear_pointer (&slot->image, cairo_surface_destroy);
++  slot->image = cairo_image_surface_create_for_data (data, CAIRO_FORMAT_ARGB32, w, h, stride);
++
++  if (app_switch.overlay)
++    gtk_widget_queue_draw (app_switch.overlay);
++}
++
++
++static void
++app_switch_capture (AppSwitchSlot *slot, PhoshToplevel *toplevel)
++{
++  PhoshShell *shell = phosh_shell_get_default ();
++  PhoshMonitor *monitor = phosh_shell_get_primary_monitor (shell);
++  int w, h;
++  double scale;
++
++  if (slot->toplevel || !toplevel)
+     return;
+ 
+-  if (ABS (offset_x) < APP_SWITCH_DISTANCE || ABS (offset_x) < 2 * ABS (offset_y))
++  phosh_shell_get_usable_area (shell, NULL, NULL, &w, &h);
++  /* Capture at the screen's resolution */
++  scale = monitor ? MAX (1.0, phosh_monitor_get_fractional_scale (monitor)) : 1.0;
++
++  slot->toplevel = g_object_ref (toplevel);
++  slot->thumbnail = phosh_toplevel_thumbnail_new_from_toplevel (toplevel, ceil (w * scale),
++                                                                 ceil (h * scale));
++  if (!slot->thumbnail)
+     return;
+ 
+-  manager = phosh_shell_get_toplevel_manager (phosh_shell_get_default ());
++  g_signal_connect_swapped (slot->thumbnail, "notify::ready",
++                            G_CALLBACK (on_app_switch_thumbnail_ready), slot);
++}
++
++
++static gboolean
++app_switch_begin (PhoshHome *self)
++{
++  PhoshShell *shell = phosh_shell_get_default ();
++  PhoshWayland *wl = phosh_wayland_get_default ();
++  PhoshToplevelManager *manager = phosh_shell_get_toplevel_manager (shell);
++  guint n, active = G_MAXUINT;
++  cairo_region_t *region;
++  cairo_rectangle_int_t rect = { 0, 0, 0, 0 };
++
+   n = phosh_toplevel_manager_get_num_toplevels (manager);
+   if (n < 2)
+-    return;
++    return FALSE;
+ 
+   for (guint i = 0; i < n; i++) {
+     if (phosh_toplevel_is_activated (phosh_toplevel_manager_get_toplevel (manager, i))) {
+@@ -287,14 +455,201 @@ on_home_bar_drag_end (PhoshHome *self, double offset_x, double offset_y, GtkGest
+     }
+   }
+   if (active == G_MAXUINT)
++    return FALSE;
++
++  app_switch_reset ();
++
++  app_switch.overlay = g_object_new (PHOSH_TYPE_LAYER_SURFACE,
++                                     "layer-shell", phosh_wayland_get_zwlr_layer_shell_v1 (wl),
++                                     "anchor", (ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
++                                                ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
++                                                ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
++                                                ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT),
++                                     "layer", ZWLR_LAYER_SHELL_V1_LAYER_TOP,
++                                     "kbd-interactivity", FALSE,
++                                     "exclusive-zone", -1,
++                                     "namespace", "phosh app switch",
++                                     NULL);
++  gtk_widget_set_app_paintable (app_switch.overlay, TRUE);
++  g_signal_connect (app_switch.overlay, "draw", G_CALLBACK (on_app_switch_draw), NULL);
++  gtk_widget_set_visible (app_switch.overlay, TRUE);
++  /* The touch stays with the home bar, the overlay must not take input */
++  region = cairo_region_create_rectangle (&rect);
++  gtk_widget_input_shape_combine_region (app_switch.overlay, region);
++  cairo_region_destroy (region);
++
++  app_switch_capture (&app_switch.slots[APP_SWITCH_SLOT_CURRENT],
++                      phosh_toplevel_manager_get_toplevel (manager, active));
++  app_switch_capture (&app_switch.slots[APP_SWITCH_SLOT_PREV],
++                      phosh_toplevel_manager_get_toplevel (manager, (active + n - 1) % n));
++  app_switch_capture (&app_switch.slots[APP_SWITCH_SLOT_NEXT],
++                      phosh_toplevel_manager_get_toplevel (manager, (active + 1) % n));
++
++  app_switch.last_time = g_get_monotonic_time ();
++  return TRUE;
++}
++
++
++static void
++on_app_switch_value (double value, gpointer user_data)
++{
++  app_switch.offset = value;
++  if (app_switch.overlay)
++    gtk_widget_queue_draw (app_switch.overlay);
++}
++
++
++static gboolean
++on_app_switch_hide (gpointer user_data)
++{
++  app_switch.hide_id = 0;
++  app_switch_reset ();
++  return G_SOURCE_REMOVE;
++}
++
++
++static void
++on_app_switch_done (gpointer user_data)
++{
++  AppSwitchSlot *slot;
++
++  g_clear_pointer (&app_switch.animation, phosh_animation_unref);
++
++  if (app_switch.target < 0) {
++    app_switch_reset ();
++    return;
++  }
++
++  slot = &app_switch.slots[app_switch.target];
++  if (slot->toplevel) {
++    g_debug ("Switching to %s", phosh_toplevel_get_app_id (slot->toplevel));
++    phosh_toplevel_activate (slot->toplevel,
++                             phosh_wayland_get_wl_seat (phosh_wayland_get_default ()));
++  }
++
++  /* Keep showing the new app until the compositor raised it */
++  app_switch.hide_id = g_timeout_add (APP_SWITCH_HIDE_DELAY, on_app_switch_hide, NULL);
++}
++
++
++static void
++app_switch_finish (gboolean complete)
++{
++  PhoshShell *shell = phosh_shell_get_default ();
++  double to = 0, remaining;
++  int w;
++  gint64 duration;
++
++  if (!app_switch.overlay)
+     return;
+ 
+-  toplevel = phosh_toplevel_manager_get_toplevel (manager,
+-                                                  (active + (offset_x > 0 ? n - 1 : 1)) % n);
+-  g_debug ("Switching to %s", phosh_toplevel_get_app_id (toplevel));
+-  phosh_toplevel_activate (toplevel, phosh_wayland_get_wl_seat (phosh_wayland_get_default ()));
++  phosh_shell_get_usable_area (shell, NULL, NULL, &w, NULL);
++
++  app_switch.target = -1;
++  if (complete && ABS (app_switch.offset) > 0.5) {
++    app_switch.target = app_switch.offset > 0 ? APP_SWITCH_SLOT_PREV : APP_SWITCH_SLOT_NEXT;
++    /* Nothing to slide in, switch right away */
++    if (!app_switch.slots[app_switch.target].image ||
++        !app_switch.slots[APP_SWITCH_SLOT_CURRENT].image) {
++      on_app_switch_done (NULL);
++      app_switch_reset ();
++      return;
++    }
++    to = app_switch.offset > 0 ? w : -w;
++  }
++
++  remaining = ABS (to - app_switch.offset) / MAX (w, 1);
++  duration = MAX (80, APP_SWITCH_DURATION * remaining);
++
++  app_switch.animation = phosh_animation_new (app_switch.overlay,
++                                              app_switch.offset,
++                                              to,
++                                              duration,
++                                              PHOSH_ANIMATION_TYPE_EASE_OUT_CUBIC,
++                                              on_app_switch_value,
++                                              on_app_switch_done,
++                                              NULL);
++  phosh_animation_start (app_switch.animation);
++}
++
++
++static void
++on_home_bar_drag_update (PhoshHome *self, double offset_x, double offset_y, GtkGestureDrag *gesture)
++{
++  gint64 now;
++
++  g_return_if_fail (PHOSH_IS_HOME (self));
++
++  if (self->state != PHOSH_HOME_STATE_FOLDED)
++    return;
++
++  if (!app_switch.overlay) {
++    /* A switch from the previous swipe is still finishing */
++    if (app_switch.animation || app_switch.hide_id)
++      return;
++    if (ABS (offset_x) < APP_SWITCH_SLOP || ABS (offset_x) < 2 * ABS (offset_y))
++      return;
++    if (!app_switch_begin (self))
++      return;
++  }
++
++  if (app_switch.animation)
++    return;
++
++  now = g_get_monotonic_time ();
++  if (now > app_switch.last_time) {
++    double v = (offset_x - app_switch.last_x) / ((now - app_switch.last_time) / 1000.0);
++    /* Smooth the velocity over the last few events */
++    app_switch.velocity = 0.5 * app_switch.velocity + 0.5 * v;
++  }
++  app_switch.last_time = now;
++  app_switch.last_x = offset_x;
++
++  app_switch.offset = offset_x;
++  gtk_widget_queue_draw (app_switch.overlay);
++}
++
++
++static void
++on_home_bar_drag_end (PhoshHome *self, double offset_x, double offset_y, GtkGestureDrag *gesture)
++{
++  PhoshShell *shell = phosh_shell_get_default ();
++  gboolean complete;
++  int w;
++
++  g_return_if_fail (PHOSH_IS_HOME (self));
++
++  app_switch.last_x = 0;
++
++  if (!app_switch.overlay || app_switch.animation)
++    return;
++
++  phosh_shell_get_usable_area (shell, NULL, NULL, &w, NULL);
++
++  /* Far enough, or flicked in the direction of the swipe */
++  complete = ABS (offset_x) >= w * APP_SWITCH_THRESHOLD ||
++    (ABS (app_switch.velocity) >= APP_SWITCH_FLICK_VELOCITY &&
++     (app_switch.velocity > 0) == (offset_x > 0));
++
++  g_debug ("App switch released at %.0f px (%.2f px/ms): %s", offset_x, app_switch.velocity,
++           complete ? "switching" : "cancelled");
++  app_switch.offset = offset_x;
++  app_switch_finish (complete);
++}
++
++
++static void
++on_home_bar_drag_cancel (PhoshHome *self, GdkEventSequence *sequence, GtkGesture *gesture)
++{
++  app_switch.last_x = 0;
++  if (app_switch.overlay && !app_switch.animation && !app_switch.hide_id)
++    app_switch_finish (FALSE);
+ }
+-#undef APP_SWITCH_DISTANCE
++#undef APP_SWITCH_SLOP
++#undef APP_SWITCH_THRESHOLD
++#undef APP_SWITCH_FLICK_VELOCITY
++#undef APP_SWITCH_DURATION
++#undef APP_SWITCH_HIDE_DELAY
+ 
+ /* TODO: Taken from inspector, we should get that from the widgets too */
+ #define THUMB_MARGIN 4 /* px */
+@@ -811,6 +1166,7 @@ phosh_home_dispose (GObject *object)
+   }
+   g_clear_handle_id (&self->debounce_handle, g_source_remove);
+ 
++  app_switch_reset ();
+   g_clear_pointer (&self->thumbnail_overlay, phosh_cp_widget_destroy);
+   g_clear_pointer (&self->background, phosh_cp_widget_destroy);
+ 
+@@ -875,6 +1231,8 @@ phosh_home_class_init (PhoshHomeClass *klass)
+   gtk_widget_class_bind_template_callback (widget_class, on_activity_raised);
+   gtk_widget_class_bind_template_callback (widget_class, on_home_released);
+   gtk_widget_class_bind_template_callback (widget_class, on_home_bar_drag_end);
++  gtk_widget_class_bind_template_callback (widget_class, on_home_bar_drag_update);
++  gtk_widget_class_bind_template_callback (widget_class, on_home_bar_drag_cancel);
+   gtk_widget_class_bind_template_callback (widget_class, on_has_activities_changed);
+   gtk_widget_class_bind_template_callback (widget_class, on_powerbar_pressed);
+   gtk_widget_class_bind_template_callback (widget_class, on_powerbar_action_started);
+diff --git a/src/ui/home.ui b/src/ui/home.ui
+index 13a2989..220ebee 100644
+--- a/src/ui/home.ui
++++ b/src/ui/home.ui
+@@ -69,7 +69,9 @@
+   </object>
+   <object class="GtkGestureDrag" id="app_switch_drag">
+     <property name="widget">evbox_home_bar</property>
++    <signal name="drag-update" handler="on_home_bar_drag_update" swapped="true"/>
+     <signal name="drag-end" handler="on_home_bar_drag_end" swapped="true"/>
++    <signal name="cancel" handler="on_home_bar_drag_cancel" swapped="true"/>
+   </object>
+   <object class="GtkGestureLongPress" id="osk_toggle_long_press">
+     <property name="widget">powerbar</property>
+-- 
+2.43.0
+

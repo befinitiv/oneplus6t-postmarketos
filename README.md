@@ -15,7 +15,7 @@ official postmarketOS project and has not been reviewed upstream.
 | `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r18 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture and a storage hang |
 | `temp/libcamera` | 99990.7.2-r20 | Autofocus and image quality in the software ISP, and tuning files |
 | `temp/snapshot` | 51.0-r102 | Snapshot camera app that uses the full field of view, follows rotation and opens captures in the image viewer |
-| `extra-repos/systemd/phosh` | 0.58.0-r8 | Switch apps by swiping along the home bar, a shorter drag up to leave an app, smooth auto brightness and screen rotation that no longer gets stuck |
+| `extra-repos/systemd/phosh` | 0.58.0-r9 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness and screen rotation that no longer gets stuck |
 
 ## Cameras
 
@@ -146,10 +146,13 @@ w /sys/bus/platform/devices/1d84000.ufshc/clkscale_enable - - - - 0
 
 ## Phosh
 
-A horizontal swipe of at least 80 px along the home bar at the bottom of the
-screen switches apps: to the right for the previous app, to the left for the
-next. Dragging up still opens the overview, now already when released after a
-sixth of the screen height instead of 30 %. Install the `phosh-systemd`
+A horizontal swipe along the home bar at the bottom of the screen switches
+apps: to the right for the previous app, to the left for the next. While
+swiping, the current app follows the finger and the next app slides in from
+the other side. The switch happens when released after an eighth of the screen
+width or after a quick flick, otherwise the current app slides back. Dragging
+up still opens the overview, now already when released after an eighth of the
+screen height instead of 30 %. Install the `phosh-systemd`
 subpackage together with `phosh`, otherwise the session has no shell unit and
 login hangs at the spinner.
 
