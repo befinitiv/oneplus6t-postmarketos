@@ -12,7 +12,7 @@ official postmarketOS project and has not been reviewed upstream.
 
 | Recipe | Version | What it changes |
 |---|---|---|
-| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r19 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang and clocks left on in suspend |
+| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r22 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend and a display that never fully turned off |
 | `temp/libcamera` | 99990.7.2-r21 | Autofocus and image quality in the software ISP, tuning files, and focus motors that are only powered while a camera streams |
 | `temp/snapshot` | 51.0-r103 | Snapshot camera app that uses the full field of view, follows rotation, records smoothly, takes pictures with the volume keys and opens captures in the image viewer |
 | `extra-repos/systemd/phosh` | 0.59.0-r100 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck and the volume keys as camera shutter |
@@ -170,6 +170,19 @@ The kernel also left clocks on that keep the SoC's main oscillator running:
 
 With these fixes the clock enable counts no longer grow across suspend cycles.
 
+The display never fully turned off either. The DSI driver took one runtime PM
+reference more than it released each time the screen turned off, so the
+display subsystem stayed powered with the screen off and kept a DDR bandwidth
+request that also applied in sleep. Releasing that reference lets the display
+subsystem suspend, which in turn exposed a reset: with nothing voting for the
+multimedia NoC (BCM MM1) in the sleep set, RPMh switched it off when the CPU
+cluster powered down, and the phone reset within seconds of the screen
+turning off. The interconnect driver now keeps a minimal MM1 vote in the sleep
+set, ported from
+[JumpLink/linux-fajita](https://github.com/JumpLink/linux-fajita/issues/1).
+Tested with 5 of 5 screen offs and several suspends without a reset; before,
+4 of 5 screen offs reset the phone.
+
 Measured with the battery gauge, Bluetooth and Wi-Fi on, screen off, at the
 login screen:
 
@@ -177,12 +190,15 @@ login screen:
 |---|---|---|
 | Focus motors always powered (libcamera r20, kernel r18) | 228 mA | 198 mA |
 | Focus motors only powered while streaming, clock fixes (libcamera r21, kernel r19) | 54-60 mA | 29-64 mA |
+| Display fully off with the screen (libcamera r21, kernel r22) | 36 mA | 23-34 mA |
 
-The r19 values come from 10 minute runs; the gauge reports whole mAh, so each
-is accurate to about 6 mA, and its charge estimate moves in steps, which
-explains most of the spread. The SoC still never reaches its deepest sleep
-states (the `aosd` and `cxsd` counters in `/sys/kernel/debug/qcom_stats` stay
-at 0), so suspend saves little over staying awake.
+The r19 values come from 10 minute runs and the r22 values from 5 minute runs;
+the gauge reports whole mAh, so they are accurate to about 6 and 12 mA, and
+its charge estimate moves in steps, which explains most of the spread. In
+suspend the DDR sleep vote is now 0, but the SoC still never reaches its
+deepest sleep states (the `aosd` and `cxsd` counters in
+`/sys/kernel/debug/qcom_stats` stay at 0), so suspend saves little over
+staying awake.
 
 ## Phosh
 

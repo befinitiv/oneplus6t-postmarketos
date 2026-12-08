@@ -5,7 +5,7 @@ maintainer="Casey Connolly <kcxt@postmarketos.org>"
 _flavor="postmarketos-qcom-sdm845"
 pkgname=linux-$_flavor
 pkgver=7.1_rc1
-pkgrel=19
+pkgrel=22
 pkgdesc="Mainline Kernel fork for SDM845 devices"
 arch="aarch64"
 _carch="arm64"
@@ -64,6 +64,8 @@ source="
 	scsi-ufs-qcom-do-not-enable-the-lane-clocks-twice.patch
 	i2c-qcom-cci-balance-the-clocks-across-system-sleep.patch
 	media-lc898217xc-power-off-the-actuator-across-system-sleep.patch
+	drm-msm-dsi-drop-the-power-on-reference-in-power-off.patch
+	interconnect-qcom-sdm845-keep-mm1-voted-in-the-sleep-set.patch
 "
 builddir="$srcdir/linux-$_tag"
 
@@ -136,4 +138,6 @@ e01842bfb3fbf100e1c00903d575633d4ccacfbd85e52f3ddbfa4ca948af9db49e4271d2369df6c3
 3c94485c742f1a30ac5e8474118cabdb0146ea942f72c96ca05ce1b506c310c8d865ff2a933bd754c08a9cc9243f8ee9bee193b57e78627d64a8beb3c36e1e26  scsi-ufs-qcom-do-not-enable-the-lane-clocks-twice.patch
 0c9e5f8d5c0e4e25dae4bec4092f5c0635bf252621f0b448ec6e3867d87b569dc415f900ee6a8b0db7718df955799d71a5c160d46b4c32ec1d887fbc549fb290  i2c-qcom-cci-balance-the-clocks-across-system-sleep.patch
 249848ae54d5738d668863fccf8d50997645a7d85d75bace00c4c7c7e956574eab73dc1b548a959505525416d8e6b28c8183787af489be491481cb5c75ca1fce  media-lc898217xc-power-off-the-actuator-across-system-sleep.patch
+c358255d860ccb73d84d9807a353e306c74fd6aa15f9459f76c2231815d0c3bc61e13f136fe34e2ab831615b3b06bca271721a406680965288ecfddf005df944  drm-msm-dsi-drop-the-power-on-reference-in-power-off.patch
+3a4399a5f518e5808c35fe6219dd3867c5e1f934a883073e3dafe5866891d0b1c524fa454910a9a18fd03194c7af0329f2724af766854c1cde98d2d28db0b1c9  interconnect-qcom-sdm845-keep-mm1-voted-in-the-sleep-set.patch
 "

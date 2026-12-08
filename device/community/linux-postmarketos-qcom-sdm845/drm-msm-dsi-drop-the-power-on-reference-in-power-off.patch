@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 20:35:00 +0100
+Subject: [PATCH] drm/msm/dsi: Drop the power on reference in power off
+
+msm_dsi_host_power_off() took a runtime PM reference "to ensure clocks
+are enabled before register access" and dropped only that one, so the
+reference msm_dsi_host_power_on() takes was never released. Every
+screen off leaked one: the DSI host and the MDSS never runtime suspend,
+and the MDSS keeps its DDR bandwidth vote, which counts in the RPMh
+sleep set, so the SoC cannot reach its low power modes in suspend.
+
+The power on reference keeps the clocks enabled for the register
+access, so drop the extra get and release the power on reference.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -2550,8 +2550,6 @@
+ {
+ 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+ 	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
+-	int ret;
+-
+ 
+ 	mutex_lock(&msm_host->dev_mutex);
+ 	if (!msm_host->power_on) {
+@@ -2559,11 +2557,10 @@
+ 		goto unlock_ret;
+ 	}
+ 
+-	/* Ensure clocks are enabled before register access */
+-	ret = pm_runtime_get_sync(&msm_host->pdev->dev);
+-	if (ret < 0)
+-		pm_runtime_put_noidle(&msm_host->pdev->dev);
+-
++	/*
++	 * The reference taken in msm_dsi_host_power_on() keeps the clocks
++	 * enabled for the register access below, and is dropped at the end.
++	 */
+ 	dsi_ctrl_disable(msm_host);
+ 
+ 	pinctrl_pm_select_sleep_state(&msm_host->pdev->dev);
