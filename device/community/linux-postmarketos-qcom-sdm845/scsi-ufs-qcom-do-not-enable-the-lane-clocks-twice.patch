@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 17:30:00 +0100
+Subject: [PATCH] scsi: ufs: qcom: Don't enable the lane clocks twice
+
+On resume ufs_qcom_enable_lane_clks() runs from ufs_qcom_setup_clocks()
+(link in hibern8) and again from ufs_qcom_resume(), but the disable side
+is guarded by is_lane_clks_enabled and runs only once. Every runtime or
+system resume leaks one enable of all UFS clocks, so they and the XO they
+are derived from never turn off again (enable counts reached ~100 within
+minutes on the OnePlus 6T). Return early if the clocks are already on.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index bc037db46..1e9a72413 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -356,6 +356,15 @@ static int ufs_qcom_enable_lane_clks(struct ufs_qcom_host *host)
+ {
+ 	int err;
+ 
++	/*
++	 * On resume this is called both from ufs_qcom_setup_clocks() (link in
++	 * hibern8) and from ufs_qcom_resume(). The disable side only runs once,
++	 * so enabling twice leaks one enable count per cycle and the clocks
++	 * (and with them the XO) can never be switched off again.
++	 */
++	if (host->is_lane_clks_enabled)
++		return 0;
++
+ 	err = clk_bulk_prepare_enable(host->num_clks, host->clks);
+ 	if (err)
+ 		return err;

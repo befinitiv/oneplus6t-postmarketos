@@ -12,7 +12,7 @@ official postmarketOS project and has not been reviewed upstream.
 
 | Recipe | Version | What it changes |
 |---|---|---|
-| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r18 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture and a storage hang |
+| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r19 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang and clocks left on in suspend |
 | `temp/libcamera` | 99990.7.2-r21 | Autofocus and image quality in the software ISP, tuning files, and focus motors that are only powered while a camera streams |
 | `temp/snapshot` | 51.0-r103 | Snapshot camera app that uses the full field of view, follows rotation, records smoothly, takes pictures with the volume keys and opens captures in the image viewer |
 | `extra-repos/systemd/phosh` | 0.59.0-r100 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck and the volume keys as camera shutter |
@@ -159,15 +159,28 @@ user session. So both rear focus motors were powered all the time, awake and
 in suspend. libcamera now closes the lens device after listing the cameras
 and opens it only while the camera streams.
 
-Measured with the battery gauge, Bluetooth and Wi-Fi on, screen off:
+The kernel also left clocks on that keep the SoC's main oscillator running:
+
+- The UFS driver enabled the lane clocks twice on every resume but disabled
+  them once, so the storage clocks never turned off again.
+- The camera bus (CCI) driver enabled its clocks on every resume from system
+  sleep, even when it had been runtime suspended, so each suspend added one.
+- The focus motor driver now also powers the motor off in suspend, in case an
+  application holds the lens open.
+
+With these fixes the clock enable counts no longer grow across suspend cycles.
+
+Measured with the battery gauge, Bluetooth and Wi-Fi on, screen off, at the
+login screen:
 
 | | Awake | Suspended |
 |---|---|---|
-| Focus motors always powered (r20) | 228 mA | 198 mA |
-| Focus motors only powered while streaming (r21) | 48 mA | about 50-67 mA |
+| Focus motors always powered (libcamera r20, kernel r18) | 228 mA | 198 mA |
+| Focus motors only powered while streaming, clock fixes (libcamera r21, kernel r19) | 54-60 mA | 29-64 mA |
 
-The gauge reports whole mAh, so over these 150 to 300 s runs the r21 values
-are only accurate to about 25 mA. The SoC still never reaches its deepest sleep
+The r19 values come from 10 minute runs; the gauge reports whole mAh, so each
+is accurate to about 6 mA, and its charge estimate moves in steps, which
+explains most of the spread. The SoC still never reaches its deepest sleep
 states (the `aosd` and `cxsd` counters in `/sys/kernel/debug/qcom_stats` stay
 at 0), so suspend saves little over staying awake.
 

@@ -5,7 +5,7 @@ maintainer="Casey Connolly <kcxt@postmarketos.org>"
 _flavor="postmarketos-qcom-sdm845"
 pkgname=linux-$_flavor
 pkgver=7.1_rc1
-pkgrel=18
+pkgrel=19
 pkgdesc="Mainline Kernel fork for SDM845 devices"
 arch="aarch64"
 _carch="arm64"
@@ -44,6 +44,7 @@ source="
 	config-postmarketos-qcom-sdm845.aarch64
 	libbpf-Fix-UAF-in-strset__add_str.patch
 	enable-dynamic-ftrace.patch
+	tools-include-define-u128.patch
 	media-lc898217xc-add-sa3103-variant.patch
 	media-lc898217xc-retry-actuator-init.patch
 	arm64-dts-qcom-fajita-use-the-sa3103-actuators.patch
@@ -60,6 +61,9 @@ source="
 	scsi-ufs-core-take-clk_scaling_lock-before-quiescing-the-tagset.patch
 	media-i2c-add-a-rohm-bu24218gwl-ois-driver.patch
 	arm64-dts-qcom-fajita-add-the-ois-controller.patch
+	scsi-ufs-qcom-do-not-enable-the-lane-clocks-twice.patch
+	i2c-qcom-cci-balance-the-clocks-across-system-sleep.patch
+	media-lc898217xc-power-off-the-actuator-across-system-sleep.patch
 "
 builddir="$srcdir/linux-$_tag"
 
@@ -112,6 +116,7 @@ sha512sums="
 53ed3f77741f865128b004bed129334e90bc7fbe4a16932265235e8eaa4d6b450dbf7a6408c7f0c86db823662c3b6d6628a15ddcd03e43f7300818ace0313674  config-postmarketos-qcom-sdm845.aarch64
 e2555390d48cbbdc32a7d3f0c27599ff88f2fe3e786d1d0086caaa5b092cc3edcb6e95e2fb07034edb3793f6dc954da0662c723202eb7e2c4956c99b50919b12  libbpf-Fix-UAF-in-strset__add_str.patch
 e8b595f3e076896dc38f249c8908d58e2e6a858eaa77fe1e680f27db0e76d3d74c0b5dfebb7a4c57d546fee0b0f6eb81a38b20dfd72f985c9d02f28d79a5eceb  enable-dynamic-ftrace.patch
+d65512e539d8e344cabe57f5c9a5f045baf46cc017ca472a38a8f3710c24d8dbe53a0865f5924a0a344b0e66baf4abb08f7421cb8a0704838d03131435ee3f2b  tools-include-define-u128.patch
 30a5b5f670be44b1d01ceb116a120c5e59d60d0880cf74b3e53a25542d6ad02411a30093a6f4c35c9f6f2a7dc26a67a47899fd6377738a63b99ecf03e144fba8  media-lc898217xc-add-sa3103-variant.patch
 a9437ebb653c4e2322f9426e9d1ff239fd362079d6f60f9b7050aedee7bf2886d8ab9512941639cf2fc157d9b6bc78575059bca2f97db1171ea7409dc4025484  media-lc898217xc-retry-actuator-init.patch
 0916cd35bdc3ea0da6430898d6ea8d0d46b721dd1a5ac2174dc0ba646f2c8de5214e7e267dd2e203b8d3fa171aa854a9903a064a893f4b3e63a3b0c9546a3ce3  arm64-dts-qcom-fajita-use-the-sa3103-actuators.patch
@@ -128,4 +133,7 @@ e2453a5248488542fde9dc915f5369ebd0c6770d143fd5b49ed7c9ea6975a4364824894a86ba0347
 5777ab9ec037cbd33a0792005c8b77894410c3a5e25dd506143f547265c310f237975aec9a9994a3846c46a14ba5e684dbbc6f8b45cb64e779a5972f7565eb4f  scsi-ufs-core-take-clk_scaling_lock-before-quiescing-the-tagset.patch
 55a16cc21ae2f8b815ef5aba26c8824776204128a661151f8cbe4a2f93129a91430b5d3998a03e024b245443c9a21e16600f5a80c30b0ac35c3f9a93529787ca  media-i2c-add-a-rohm-bu24218gwl-ois-driver.patch
 e01842bfb3fbf100e1c00903d575633d4ccacfbd85e52f3ddbfa4ca948af9db49e4271d2369df6c3f062f247d9b05efa033b6ef1a4d7f0c011cab0bb01ff08d6  arm64-dts-qcom-fajita-add-the-ois-controller.patch
+3c94485c742f1a30ac5e8474118cabdb0146ea942f72c96ca05ce1b506c310c8d865ff2a933bd754c08a9cc9243f8ee9bee193b57e78627d64a8beb3c36e1e26  scsi-ufs-qcom-do-not-enable-the-lane-clocks-twice.patch
+0c9e5f8d5c0e4e25dae4bec4092f5c0635bf252621f0b448ec6e3867d87b569dc415f900ee6a8b0db7718df955799d71a5c160d46b4c32ec1d887fbc549fb290  i2c-qcom-cci-balance-the-clocks-across-system-sleep.patch
+249848ae54d5738d668863fccf8d50997645a7d85d75bace00c4c7c7e956574eab73dc1b548a959505525416d8e6b28c8183787af489be491481cb5c75ca1fce  media-lc898217xc-power-off-the-actuator-across-system-sleep.patch
 "

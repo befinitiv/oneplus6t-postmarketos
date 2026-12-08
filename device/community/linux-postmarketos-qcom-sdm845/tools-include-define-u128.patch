@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 17:45:00 +0100
+Subject: [PATCH] tools: include: Define __u128 and __s128
+
+The tools use their own linux/types.h, which shadows the system one. With
+system headers from Linux 7.3, arm64 asm/ptrace.h uses __u128 and building
+libbpf for resolve_btfids natively on arm64 fails with "unknown type name
+__u128". Define __u128 and __s128 like the kernel uapi header does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+--- a/tools/include/linux/types.h
++++ b/tools/include/linux/types.h
+@@ -13,6 +13,16 @@
+ #include <asm/types.h>
+ #include <asm/posix_types.h>
+ 
++/*
++ * The tools build their own linux/types.h, shadowing the system one. Newer
++ * system headers (asm/ptrace.h on arm64 since about 7.3) use __u128 from
++ * the system linux/types.h, so provide it here as well.
++ */
++#ifdef __SIZEOF_INT128__
++typedef __signed__ __int128 __s128 __attribute__((aligned(16)));
++typedef unsigned __int128 __u128 __attribute__((aligned(16)));
++#endif
++
+ struct page;
+ struct kmem_cache;
+ 
