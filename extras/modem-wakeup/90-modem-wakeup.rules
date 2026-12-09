@@ -1,0 +1,5 @@
+# Let messages from the modem wake the phone from suspend, so incoming calls
+# and SMS are handled. The kernel declares the modem's glink channels wakeup
+# capable but leaves waking disabled. IPCRTR carries QRTR, and so the QMI
+# messages ModemManager receives.
+ACTION=="add", SUBSYSTEM=="rpmsg", KERNEL=="4080000.remoteproc:glink-edge.IPCRTR.*", ATTR{power/wakeup}="enabled"

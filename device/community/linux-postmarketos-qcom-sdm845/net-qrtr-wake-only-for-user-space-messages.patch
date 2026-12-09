@@ -1,0 +1,120 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] net: qrtr: wake the system only for messages to user space
+
+glink signals a wakeup event for each message on a channel whose wakeup
+is enabled. Enabling it on the modem's IPCRTR channel, so that incoming
+calls and SMS wake the phone, made every system suspend fail: while
+suspending, ath10k switches the WLAN firmware off with a QMI request to
+the modem, and the reply arrived as a wakeup event that aborted the
+suspend.
+
+Let the rpmsg driver opt out of glink's per message wakeup events, and
+have qrtr signal one only when it delivers a data packet to a user space
+socket. Replies to kernel QMI clients and control packets for the name
+service no longer wake the system. The channel's power/wakeup setting
+still decides whether wakeup events are signalled at all.
+
+---
+diff --color -ru a/drivers/rpmsg/qcom_glink_native.c b/drivers/rpmsg/qcom_glink_native.c
+--- a/drivers/rpmsg/qcom_glink_native.c
++++ b/drivers/rpmsg/qcom_glink_native.c
+@@ -1006,8 +1006,9 @@
+ 
+ 		qcom_glink_rx_done(glink, channel, intent);
+ 
+-		pm_wakeup_ws_event(channel->ept.rpdev->dev.power.wakeup, 0,
+-				   true);
++		if (!channel->ept.driver_wakeup)
++			pm_wakeup_ws_event(channel->ept.rpdev->dev.power.wakeup,
++					   0, true);
+ 	}
+ 
+ advance_rx:
+diff --color -ru a/include/linux/rpmsg.h b/include/linux/rpmsg.h
+--- a/include/linux/rpmsg.h
++++ b/include/linux/rpmsg.h
+@@ -75,6 +75,8 @@
+  * @cb_lock: must be taken before accessing/changing @cb
+  * @addr: local rpmsg address
+  * @priv: private data for the driver's use
++ * @driver_wakeup: the driver signals wakeup events for received messages
++ *	itself, the transport does not signal one for each message
+  *
+  * In essence, an rpmsg endpoint represents a listener on the rpmsg bus, as
+  * it binds an rpmsg address with an rx callback handler.
+@@ -98,6 +100,7 @@
+ 	struct mutex cb_lock;
+ 	u32 addr;
+ 	void *priv;
++	bool driver_wakeup;
+ 
+ 	const struct rpmsg_endpoint_ops *ops;
+ };
+diff --color -ru a/net/qrtr/af_qrtr.c b/net/qrtr/af_qrtr.c
+--- a/net/qrtr/af_qrtr.c
++++ b/net/qrtr/af_qrtr.c
+@@ -5,6 +5,7 @@
+  */
+ #include <linux/module.h>
+ #include <linux/netlink.h>
++#include <linux/pm_wakeup.h>
+ #include <linux/qrtr.h>
+ #include <linux/termios.h>	/* For TIOCINQ/OUTQ */
+ #include <linux/spinlock.h>
+@@ -532,6 +533,17 @@
+ 			goto err;
+ 		}
+ 
++		/*
++		 * Wake the system for messages that user space waits for,
++		 * such as incoming calls and SMS for ModemManager, but not for
++		 * replies to kernel clients: drivers like ath10k exchange QMI
++		 * messages while they suspend, and a wakeup event for the reply
++		 * would abort every system suspend.
++		 */
++		if (ep->wakeup_dev && cb->type == QRTR_TYPE_DATA &&
++		    !ipc->sk.sk_kern_sock)
++			pm_wakeup_dev_event(ep->wakeup_dev, 0, true);
++
+ 		qrtr_port_put(ipc);
+ 	}
+ 
+diff --color -ru a/net/qrtr/qrtr.h b/net/qrtr/qrtr.h
+--- a/net/qrtr/qrtr.h
++++ b/net/qrtr/qrtr.h
+@@ -17,8 +17,17 @@
+  * driver.  As such, when the driver is done with the buffer, it should
+  * call kfree_skb() on failure, or consume_skb() on success.
+  */
++/**
++ * struct qrtr_endpoint - endpoint handle
++ * @xmit: Callback for outgoing packets
++ * @wakeup_dev: if set, a data packet for a user space socket signals a wakeup
++ *	event on this device, if its wakeup is enabled
++ *
++ * The other fields are private to the core.
++ */
+ struct qrtr_endpoint {
+ 	int (*xmit)(struct qrtr_endpoint *ep, struct sk_buff *skb);
++	struct device *wakeup_dev;
+ 	/* private: not for endpoint use */
+ 	struct qrtr_node *node;
+ };
+diff --color -ru a/net/qrtr/smd.c b/net/qrtr/smd.c
+--- a/net/qrtr/smd.c
++++ b/net/qrtr/smd.c
+@@ -69,6 +69,14 @@
+ 	qdev->dev = &rpdev->dev;
+ 	qdev->ep.xmit = qcom_smd_qrtr_send;
+ 
++	/*
++	 * Only messages for user space sockets should wake the system, see
++	 * qrtr_endpoint_post(), so signal the wakeup events here instead of
++	 * the transport signalling one for each message.
++	 */
++	qdev->ep.wakeup_dev = &rpdev->dev;
++	rpdev->ept->driver_wakeup = true;
++
+ 	rc = qrtr_endpoint_register(&qdev->ep, QRTR_EP_NID_AUTO);
+ 	if (rc)
+ 		return rc;

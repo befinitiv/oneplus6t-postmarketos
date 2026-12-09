@@ -5,7 +5,7 @@ maintainer="Casey Connolly <kcxt@postmarketos.org>"
 _flavor="postmarketos-qcom-sdm845"
 pkgname=linux-$_flavor
 pkgver=7.1_rc1
-pkgrel=24
+pkgrel=25
 pkgdesc="Mainline Kernel fork for SDM845 devices"
 arch="aarch64"
 _carch="arm64"
@@ -68,6 +68,7 @@ source="
 	interconnect-qcom-sdm845-keep-mm1-voted-in-the-sleep-set.patch
 	ASoC-qcom-q6voice-move-a-running-call-to-new-ports.patch
 	media-imx519-retry-the-chip-id-read.patch
+	net-qrtr-wake-only-for-user-space-messages.patch
 "
 builddir="$srcdir/linux-$_tag"
 
@@ -144,4 +145,5 @@ c358255d860ccb73d84d9807a353e306c74fd6aa15f9459f76c2231815d0c3bc61e13f136fe34e2a
 3a4399a5f518e5808c35fe6219dd3867c5e1f934a883073e3dafe5866891d0b1c524fa454910a9a18fd03194c7af0329f2724af766854c1cde98d2d28db0b1c9  interconnect-qcom-sdm845-keep-mm1-voted-in-the-sleep-set.patch
 1f9a4db7ba01db0595c75137acaa68673452aa632fd2357c67febcac0265c4bcaf07e75d6d817068bda71ed0f6aff745365f3c47f86f4e87e9c4b2020f34c0aa  ASoC-qcom-q6voice-move-a-running-call-to-new-ports.patch
 035446bde27048c592fd1123f58b4b587880d0c8a0847064ba592efef811c074a83b136a018280c715dc6c7fd270a1984edd79860826e13b25c7083c9e399a10  media-imx519-retry-the-chip-id-read.patch
+28f18f5fbc8428b67b9e90a42d3751fcbd740eeba52ba0bba24bd52763e22c10c1dcca576ca18e06181c5faaf3b3181a77e3eae5be0e82393211c1b4ff1b5706  net-qrtr-wake-only-for-user-space-messages.patch
 "

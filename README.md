@@ -12,7 +12,7 @@ official postmarketOS project and has not been reviewed upstream.
 
 | Recipe | Version | What it changes |
 |---|---|---|
-| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r24 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls and cameras missing after some boots |
+| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r25 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls, cameras missing after some boots and calls and SMS waking the phone |
 | `device/community/alsa-ucm-conf-sdm845` | 3-r1 | The loudspeaker as a call output |
 | `temp/libcamera` | 99990.7.2-r22 | Autofocus and image quality in the software ISP, tuning files, and focus motors that are only powered while a camera streams |
 | `temp/snapshot` | 51.0-r103 | Snapshot camera app that uses the full field of view, follows rotation, records smoothly, takes pictures with the volume keys and opens captures in the image viewer |
@@ -307,6 +307,30 @@ it to the maximum once and use phosh's volume control:
 ```sh
 sudo waydroid shell -- cmd media_session volume --stream 3 --set 15
 ```
+
+### Waking for calls and SMS
+
+Incoming calls and SMS did not wake the phone from suspend: the kernel leaves
+waking disabled for the modem's message channel. An SMS then waited until
+something else woke the phone, and as the phone had not acknowledged it, the
+network sent it again every few minutes; it showed up 14 times in Chats.
+
+Enabling the wakeup was not enough, as then every suspend failed. While
+suspending, the Wi-Fi driver switches the WLAN firmware off with a request to
+the modem, and the reply counted as a wakeup event. The kernel now only signals
+a wakeup for messages to user space, such as those for ModemManager, and not
+for replies to kernel drivers. `extras/modem-wakeup/90-modem-wakeup.rules`
+enables the wakeup:
+
+```sh
+sudo install -m 0644 extras/modem-wakeup/90-modem-wakeup.rules /etc/udev/rules.d/
+```
+
+With this, a call woke the phone and it rang about two seconds later. Standby
+power did not change measurably (35-41 mA suspended with the SIM). A map app
+that uses the location keeps the modem's GPS sending positions about 20 times
+a second, and each of them now wakes the phone: close map apps before putting
+the phone away.
 
 ## Bluetooth audio
 
