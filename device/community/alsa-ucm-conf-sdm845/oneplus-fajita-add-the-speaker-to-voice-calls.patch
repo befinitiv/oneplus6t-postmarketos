@@ -1,0 +1,54 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] OnePlus 6T: add the speaker to voice calls
+
+The Voice Call verb only had the earpiece, so the speaker button in call
+apps had nothing to switch to. Add a Speaker device that moves the call
+audio and the PCM from the codec's earpiece output (SLIMBUS_0_RX) to the
+loudspeaker amplifier on the quaternary MI2S bus, and back when disabled.
+
+The verb keeps the earpiece routing, as PipeWire and PulseAudio open the
+PCM with only the verb set when they probe the profile. Moving a running
+call needs the kernel to recreate the voice session when the voice mixer
+port changes.
+
+---
+--- a/ucm2/OnePlus/fajita/VoiceCall.conf
++++ b/ucm2/OnePlus/fajita/VoiceCall.conf
+@@ -63,6 +63,37 @@
+ 	}
+ }
+ 
++# Speakerphone: switches the call audio and the PCM from the codec's earpiece
++# output (SLIMBUS_0_RX) to the loudspeaker amplifier on the quaternary MI2S bus,
++# and back when disabled. The verb keeps the earpiece routing, as PipeWire and
++# PulseAudio open the PCM with only the verb set when they probe the profile.
++# Earpiece and Speaker share the PCM, so they become two profiles,
++# "Voice Call (Earpiece, Mic)" and "Voice Call (Mic, Speaker)". Moving a
++# running call needs the kernel to recreate the voice session when the voice
++# mixer port changes.
++SectionDevice."Speaker" {
++	Comment "Speaker"
++
++	EnableSequence [
++		cset "name='QUAT_MI2S_RX Voice Mixer VoiceMMode1' 1"
++		cset "name='QUAT_MI2S_RX Audio Mixer MultiMedia1' 1"
++		cset "name='SLIMBUS_0_RX Voice Mixer VoiceMMode1' 0"
++		cset "name='SLIMBUS_0_RX Audio Mixer MultiMedia1' 0"
++	]
++
++	DisableSequence [
++		cset "name='SLIMBUS_0_RX Audio Mixer MultiMedia1' 1"
++		cset "name='SLIMBUS_0_RX Voice Mixer VoiceMMode1' 1"
++		cset "name='QUAT_MI2S_RX Audio Mixer MultiMedia1' 0"
++		cset "name='QUAT_MI2S_RX Voice Mixer VoiceMMode1' 0"
++	]
++
++	Value {
++		PlaybackPriority 100
++		PlaybackPCM "hw:${CardId},0" # MultiMedia1
++	}
++}
++
+ SectionDevice."Mic" {
+ 	Comment "Bottom Microphone"
+ 

@@ -1,0 +1,93 @@
+#!/bin/sh
+# Switch call audio between the earpiece and the loudspeaker when the
+# speaker button in the call app is pressed.
+#
+# Call apps ask callaudiod to switch to the speaker, and callaudiod switches
+# the port of the call sink. With UCM, PipeWire (like PulseAudio since 15)
+# makes a separate profile for each output device of the call verb instead,
+# "Voice Call (Earpiece, Mic)" and "Voice Call (Mic, Speaker)", so the port
+# switch does nothing. callaudiod still reports the new SpeakerState; this
+# script follows it by switching between the two call profiles.
+#
+# WirePlumber selects the highest priority "Voice Call" profile when a call
+# starts and the best normal profile when it ends. The profile is set with
+# "save: false", so WirePlumber does not store the speaker profile and
+# restore it after the call.
+
+CARD=${CARD:-alsa_card.platform-sound}
+SPEAKER_PROFILE=${SPEAKER_PROFILE:-Voice Call (Mic, Speaker)}
+EARPIECE_PROFILE=${EARPIECE_PROFILE:-Voice Call (Earpiece, Mic)}
+
+log() { echo "$*"; }
+
+device_id() {
+	pw-cli ls Device 2>/dev/null | awk -v card="$CARD" '
+		/^\tid [0-9]+,/ { id = $2; sub(/,/, "", id) }
+		$1 == "device.name" && $3 == "\"" card "\"" { print id; exit }'
+}
+
+# Prints "index name" for each profile of the device ($2 = EnumProfile) or
+# for the active one ($2 = Profile).
+profiles() {
+	pw-cli enum-params "$1" "$2" 2>/dev/null | awk '
+		/Profile:index/ { getline; idx = $2 }
+		/Profile:name/ {
+			getline
+			sub(/^[ \t]*String "/, ""); sub(/"$/, "")
+			print idx, $0
+		}'
+}
+
+active_profile() {
+	profiles "$1" Profile | head -1 | cut -d' ' -f2-
+}
+
+set_profile() {
+	idx=$(profiles "$1" EnumProfile | awk -v want="$2" '{ i = $1; sub(/^[0-9]+ /, "") } $0 == want { print i; exit }')
+	if [ -z "$idx" ]; then
+		log "no profile '$2' on $CARD"
+		return 1
+	fi
+	pw-cli set-param "$1" Profile "{ index: $idx, save: false }" >/dev/null 2>&1
+}
+
+apply() {
+	want=$1
+	# The speaker may be switched on while the call is still being set up,
+	# before WirePlumber selects the call profile.
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		dev=$(device_id)
+		cur=$([ -n "$dev" ] && active_profile "$dev")
+		case "$cur" in
+		"Voice Call"*)
+			[ "$want" = 1 ] && target=$SPEAKER_PROFILE || target=$EARPIECE_PROFILE
+			[ "$cur" = "$target" ] && return 0
+			log "speaker $want: '$cur' -> '$target'"
+			set_profile "$dev" "$target"
+			return
+			;;
+		esac
+		# Switching the speaker off outside a call needs nothing.
+		[ "$want" = 1 ] || return 0
+		sleep 1
+	done
+	log "speaker $want: no call profile active ('$cur'), ignored"
+}
+
+dbus-monitor --session "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/mobian_project/CallAudio'" |
+while read -r line; do
+	case "$line" in
+	*'"SpeakerState"'*)
+		next=1
+		;;
+	*uint32*)
+		if [ "$next" = 1 ]; then
+			next=
+			# 0 = off, 1 = on, 2 = unknown
+			case "${line##* }" in
+			0|1) apply "${line##* }" ;;
+			esac
+		fi
+		;;
+	esac
+done

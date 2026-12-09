@@ -1,0 +1,97 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ASoC: qcom: q6voice: move a running call to new ports
+
+The CVP session takes its AFE ports when it is created, so changing the
+voice mixer routing during a call, e.g. from the earpiece to the
+loudspeaker, only took effect on the next call. Recreate the CVP session
+when the port of a running call changes. The MVM session, and so the
+call, stays up.
+
+---
+--- a/sound/soc/qcom/qdsp6/q6voice.c
++++ b/sound/soc/qcom/qdsp6/q6voice.c
+@@ -203,6 +203,41 @@
+ 	kfree(runtime);
+ }
+ 
++/*
++ * The CVP session takes its AFE ports when it is created, so a change of the
++ * voice mixer routing only applies to the next call. Recreate the session to
++ * move a running call to the new ports, e.g. from the earpiece to the
++ * loudspeaker. The MVM session, and so the call, stays up.
++ */
++int q6voice_reroute(struct q6voice *v, enum q6voice_path_type path)
++{
++	struct q6voice_path *p = &v->paths[path];
++	int ret = 0;
++
++	mutex_lock(&p->lock);
++	if (!p->runtime || p->runtime->started != 3)
++		goto out;
++
++	dev_dbg(v->dev, "reroute path %d to tx %d rx %d\n", p->type,
++		p->tx_port, p->rx_port);
++
++	q6voice_path_stop(p);
++	q6voice_session_release(p->runtime->sessions[Q6VOICE_SERVICE_CVP]);
++	p->runtime->sessions[Q6VOICE_SERVICE_CVP] = NULL;
++
++	ret = q6voice_path_start(p);
++	if (ret) {
++		dev_err(v->dev, "failed to reroute path %d: %d\n", path, ret);
++		p->runtime->started = 0;
++		q6voice_path_destroy(p);
++	}
++
++out:
++	mutex_unlock(&p->lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(q6voice_reroute);
++
+ int q6voice_stop(struct q6voice *v, enum q6voice_path_type path, bool capture)
+ {
+ 	struct q6voice_path *p = &v->paths[path];
+--- a/sound/soc/qcom/qdsp6/q6voice-dai.c
++++ b/sound/soc/qcom/qdsp6/q6voice-dai.c
+@@ -155,18 +155,29 @@
+ 	struct q6voice *v = snd_soc_component_get_drvdata(c);
+ 	bool val = !!ucontrol->value.integer.value[0];
+ 	enum q6voice_path_type path = q6voice_get_path(mc->shift);
++	int old_port;
+ 
+ 	if (path == Q6VOICE_PATH_COUNT) {
+ 		dev_err(c->dev, "Invalid DAI ID %u\n", mc->shift);
+ 		return -EINVAL;
+ 	}
+ 
++	old_port = q6voice_get_port(v, path, capture);
+ 	if (val)
+ 		q6voice_set_port(v, path, capture, mc->reg);
+-	else if (q6voice_get_port(v, path, capture) == mc->reg)
++	else if (old_port == mc->reg)
+ 		q6voice_set_port(v, path, capture, 0);
+ 
+ 	snd_soc_dapm_mixer_update_power(dapm, kcontrol, val, NULL);
++
++	/*
++	 * Move a running call to the new port. The DAPM update above has
++	 * started the new backend; a port of 0 means the routing was only
++	 * cleared, which happens on the way to another port.
++	 */
++	if (val && q6voice_get_port(v, path, capture) != old_port)
++		q6voice_reroute(v, path);
++
+ 	return 1;
+ }
+ 
+--- a/sound/soc/qcom/qdsp6/q6voice.h
++++ b/sound/soc/qcom/qdsp6/q6voice.h
+@@ -24,6 +24,7 @@
+ 		     bool capture);
+ void q6voice_set_port(struct q6voice *v, enum q6voice_path_type path,
+ 		      bool capture, int index);
++int q6voice_reroute(struct q6voice *v, enum q6voice_path_type path);
+ 
+ u32 q6voice_get_topology(struct q6voice *v, enum q6voice_path_type path,
+ 			 bool capture);

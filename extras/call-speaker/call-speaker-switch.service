@@ -1,0 +1,11 @@
+[Unit]
+Description=Switch call audio to the loudspeaker when the call app asks for it
+After=pipewire.service wireplumber.service
+
+[Service]
+ExecStart=/usr/local/bin/call-speaker-switch
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

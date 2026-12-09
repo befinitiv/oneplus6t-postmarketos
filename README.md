@@ -12,7 +12,8 @@ official postmarketOS project and has not been reviewed upstream.
 
 | Recipe | Version | What it changes |
 |---|---|---|
-| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r22 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend and a display that never fully turned off |
+| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r23 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off and speakerphone during calls |
+| `device/community/alsa-ucm-conf-sdm845` | 3-r1 | The loudspeaker as a call output |
 | `temp/libcamera` | 99990.7.2-r21 | Autofocus and image quality in the software ISP, tuning files, and focus motors that are only powered while a camera streams |
 | `temp/snapshot` | 51.0-r103 | Snapshot camera app that uses the full field of view, follows rotation, records smoothly, takes pictures with the volume keys and opens captures in the image viewer |
 | `extra-repos/systemd/phosh` | 0.59.0-r100 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck and the volume keys as camera shutter |
@@ -264,6 +265,45 @@ Install it with:
 sudo install -o root -g root -m 0755 extras/networkmanager/60-wwan-wifi-switch /etc/NetworkManager/dispatcher.d/
 ```
 
+## Calls
+
+The speaker button in the call app did nothing: the call audio always came
+from the earpiece. Three changes make speakerphone work:
+
+- `alsa-ucm-conf-sdm845`: the 6T's Voice Call configuration only had the
+  earpiece. It now also has the loudspeaker, which moves the call audio from
+  the codec's earpiece output to the loudspeaker amplifier.
+- Kernel: the DSP's voice session takes its output when the call starts, so
+  changing it during a call only took effect on the next call. The q6voice
+  driver now rebuilds the routing part of the session when the output of a
+  running call changes; the call itself stays up.
+- `extras/call-speaker/`: call apps ask callaudiod for the speaker, and
+  callaudiod (deprecated upstream) switches the port of the call output. With
+  UCM, PipeWire makes a separate profile for each call output instead,
+  "Voice Call (Earpiece, Mic)" and "Voice Call (Mic, Speaker)", so the port
+  switch does nothing. `call-speaker-switch` is a user service that follows
+  callaudiod's speaker state and switches between the two profiles. It sets
+  them without saving, as WirePlumber would otherwise restore the speaker
+  profile after the call.
+
+This needs PipeWire as the audio backend, as WirePlumber switches to the call
+profile when a call starts:
+
+```sh
+sudo apk add postmarketos-base-ui-audio-backend-pipewire '!postmarketos-base-ui-audio-backend-pulseaudio'
+sudo install -m 0755 extras/call-speaker/call-speaker-switch /usr/local/bin/
+sudo install -m 0644 extras/call-speaker/call-speaker-switch.service /etc/systemd/user/
+systemctl --user enable --now call-speaker-switch
+```
+
+Android apps in Waydroid sounded quiet because Android's own media volume
+was at 5 of 15: phosh takes the volume keys, so Android never sees them. Set
+it to the maximum once and use phosh's volume control:
+
+```sh
+sudo waydroid shell -- cmd media_session volume --stream 3 --set 15
+```
+
 ## Building
 
 With [pmbootstrap](https://docs.postmarketos.org/pmbootstrap/), copy a recipe
@@ -274,6 +314,7 @@ pmbootstrap build linux-postmarketos-qcom-sdm845
 pmbootstrap build --arch aarch64 libcamera
 pmbootstrap build --arch aarch64 snapshot
 pmbootstrap build --arch aarch64 phosh
+pmbootstrap build --arch aarch64 alsa-ucm-conf-sdm845
 ```
 
 Packages other than the kernel need `--arch aarch64` when built on an x86 PC,
@@ -290,4 +331,4 @@ Each package keeps its project's licence: the Linux kernel is GPL-2.0-only, incl
 controller data taken from the OnePlus kernel, and
 libcamera is LGPL-2.1-or-later and GPL-2.0-or-later, and libcamera's tuning files
 are CC0-1.0. The recipes come from pmaports. Snapshot is GPL-3.0-or-later, and its recipe comes
-from Alpine aports. Phosh is GPL-3.0-only.
+from Alpine aports. Phosh is GPL-3.0-only. The sdm845 UCM configuration is BSD-3-Clause.
