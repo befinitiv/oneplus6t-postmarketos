@@ -12,7 +12,7 @@ official postmarketOS project and has not been reviewed upstream.
 
 | Recipe | Version | What it changes |
 |---|---|---|
-| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r23 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off and speakerphone during calls |
+| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r24 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls and cameras missing after some boots |
 | `device/community/alsa-ucm-conf-sdm845` | 3-r1 | The loudspeaker as a call output |
 | `temp/libcamera` | 99990.7.2-r21 | Autofocus and image quality in the software ISP, tuning files, and focus motors that are only powered while a camera streams |
 | `temp/snapshot` | 51.0-r103 | Snapshot camera app that uses the full field of view, follows rotation, records smoothly, takes pictures with the volume keys and opens captures in the image viewer |
@@ -36,6 +36,8 @@ Kernel:
 - Drive the SA3103 focus actuators this phone uses, with a retry for a probe
   failure seen on about one boot in three
 - Fix the IMX519 C-PHY pixel rate
+- Retry the IMX519 chip id read: when it timed out at boot, the probe failed
+  and, as the camera subsystem waits for all sensors, no camera appeared
 - Raise the IMX371 and IMX376 analogue gain limit to about 16x
 - Vote for camera memory bandwidth on SDM845, which fixes stalls in high rate
   modes

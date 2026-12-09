@@ -1,0 +1,37 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] media: imx519: retry the chip id read
+
+The first CCI transfer after powering up occasionally times out on the
+OnePlus 6T. The probe then failed, and as the CAMSS waits for all
+sensors, none of the cameras appeared until a reboot. Try the chip id
+read up to three times, as the lens driver does for its init.
+
+---
+--- a/drivers/media/i2c/imx519.c
++++ b/drivers/media/i2c/imx519.c
+@@ -1727,10 +1727,24 @@
+ static int imx519_identify_module(struct imx519 *imx519)
+ {
+ 	struct i2c_client *client = v4l2_get_subdevdata(&imx519->sd);
++	unsigned int attempt;
+ 	int ret;
+ 	u64 val;
+ 
+-	ret = cci_read(imx519->regmap, IMX519_REG_CHIP_ID, &val, NULL);
++	/*
++	 * The first CCI transfer after powering up occasionally times out on
++	 * the OnePlus 6T. Probe then fails, and as the CAMSS waits for all
++	 * sensors, none of the cameras appears. Try again a few times.
++	 */
++	for (attempt = 1; attempt <= 3; attempt++) {
++		ret = cci_read(imx519->regmap, IMX519_REG_CHIP_ID, &val, NULL);
++		if (!ret)
++			break;
++
++		dev_warn(&client->dev, "chip id read attempt %u failed: %d\n",
++			 attempt, ret);
++		usleep_range(10000, 12000);
++	}
+ 	if (ret) {
+ 		dev_err(&client->dev, "failed to read chip id %x, with error %d\n",
+ 			IMX519_CHIP_ID, ret);
