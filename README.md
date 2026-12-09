@@ -308,6 +308,33 @@ it to the maximum once and use phosh's volume control:
 sudo waydroid shell -- cmd media_session volume --stream 3 --set 15
 ```
 
+## Bluetooth audio
+
+`extras/bluetooth-audio/` (needs PipeWire, see [Calls](#calls)):
+
+- `bluetooth-default.lua`: a WirePlumber script that makes a Bluetooth audio
+  output the default output when it connects, for example a headset. When it
+  disconnects, WirePlumber goes back to the previous default.
+- `greetd-60-no-bluetooth.conf`: the login screen runs its own WirePlumber as
+  the user greetd. It registered the Bluetooth hands-free profile at boot and
+  still held it when the user session's WirePlumber started, so headsets had
+  no call profile in the user session. This turns Bluetooth off for the login
+  screen's WirePlumber.
+
+```sh
+sudo install -Dm 0644 extras/bluetooth-audio/bluetooth-default.lua /usr/local/share/wireplumber/scripts/bluetooth-default.lua
+sudo install -Dm 0644 extras/bluetooth-audio/60-bluetooth-default.conf /etc/wireplumber/wireplumber.conf.d/60-bluetooth-default.conf
+sudo install -d -o greetd -g greetd -m 0700 /var/lib/greetd/.config/wireplumber/wireplumber.conf.d
+sudo install -o greetd -g greetd -m 0644 extras/bluetooth-audio/greetd-60-no-bluetooth.conf /var/lib/greetd/.config/wireplumber/wireplumber.conf.d/60-no-bluetooth.conf
+systemctl --user restart wireplumber
+```
+
+Calls cannot use a Bluetooth headset yet. The DSP plays call audio directly
+to the phone's own outputs, and the kernel has no way to pass it to software
+that could forward it over Bluetooth. Also, with the hands-free profile active,
+no audio arrived from the headset's microphone: the phone sent voice packets,
+but none came back.
+
 ## Building
 
 With [pmbootstrap](https://docs.postmarketos.org/pmbootstrap/), copy a recipe
