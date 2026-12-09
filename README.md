@@ -14,7 +14,7 @@ official postmarketOS project and has not been reviewed upstream.
 |---|---|---|
 | `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r24 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls and cameras missing after some boots |
 | `device/community/alsa-ucm-conf-sdm845` | 3-r1 | The loudspeaker as a call output |
-| `temp/libcamera` | 99990.7.2-r21 | Autofocus and image quality in the software ISP, tuning files, and focus motors that are only powered while a camera streams |
+| `temp/libcamera` | 99990.7.2-r22 | Autofocus and image quality in the software ISP, tuning files, and focus motors that are only powered while a camera streams |
 | `temp/snapshot` | 51.0-r103 | Snapshot camera app that uses the full field of view, follows rotation, records smoothly, takes pictures with the volume keys and opens captures in the image viewer |
 | `extra-repos/systemd/phosh` | 0.59.0-r100 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck and the volume keys as camera shutter |
 
@@ -133,7 +133,9 @@ echo N | sudo tee /sys/module/bu24218/parameters/enable
   longer than 0.5 s to report ready after the servo was switched on; it
   started normally anyway.
 - The colour matrices come from another sensor (IMX363), not a calibration. The
-  front camera uses them at reduced strength, chosen by eye in one light.
+  front camera uses them at reduced strength, chosen by eye in one light. The
+  main camera uses them at half strength: at full strength, small white balance
+  errors became strong casts, such as a white cable that looked yellow.
 
 ## Storage
 
