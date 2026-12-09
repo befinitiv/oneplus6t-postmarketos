@@ -1,0 +1,79 @@
+#!/bin/sh
+# NetworkManager dispatcher script: disconnect mobile data while a Wi-Fi
+# connection reaches the internet, and reconnect it when Wi-Fi is gone.
+#
+# Mobile data is only reconnected if this script disconnected it; if the
+# user switched it off, it stays off. Calls and SMS are not affected, the
+# modem stays registered. MMS needs mobile data, so it arrives only once
+# the phone is off Wi-Fi.
+
+STATE=/run/wwan-wifi-switch.uuid
+TAG=wwan-wifi-switch
+
+log() { logger -t $TAG "$*"; }
+
+# nmcli must not wait for an activation to finish: NetworkManager runs the
+# dispatcher scripts as part of the activation, so waiting here deadlocks
+# until nmcli times out after 90 s.
+
+# A connected Wi-Fi device with full IPv4 or IPv6 connectivity.
+wifi_ok() {
+	for d in $(nmcli -t -f DEVICE,TYPE,STATE dev | awk -F: '$2 == "wifi" && $3 == "connected" { print $1 }'); do
+		nmcli -g GENERAL.IP4-CONNECTIVITY,GENERAL.IP6-CONNECTIVITY dev show "$d" | grep -q '(full)' && return 0
+	done
+	return 1
+}
+
+active_gsm_uuid() {
+	nmcli -t -f UUID,TYPE c show --active | awk -F: '$2 == "gsm" { print $1; exit }'
+}
+
+evaluate() {
+	if wifi_ok; then
+		uuid=$(active_gsm_uuid)
+		[ -n "$uuid" ] || return 0
+		echo "$uuid" > $STATE
+		log "Wi-Fi reaches the internet, disconnecting mobile data ($uuid)"
+		nmcli --wait 0 c down uuid "$uuid" >/dev/null 2>&1
+	elif [ -s $STATE ]; then
+		uuid=$(cat $STATE)
+		rm -f $STATE
+		if [ "$(nmcli radio wwan)" != enabled ]; then
+			log "Wi-Fi gone, but the modem is switched off; leaving mobile data off"
+			return 0
+		fi
+		log "Wi-Fi gone, reconnecting mobile data ($uuid)"
+		nmcli --wait 0 c up uuid "$uuid" >/dev/null 2>&1 || log "reconnecting mobile data failed"
+	fi
+}
+
+case "$2" in
+up)
+	# $1 is the IP interface, which for mobile data is not the modem device
+	# (e.g. rmnet_data0 rather than qrtr0), so look at the connection type.
+	type=$(nmcli -g connection.type c show uuid "$CONNECTION_UUID" 2>/dev/null)
+	case "$type" in 802-11-wireless) type=wifi ;; esac
+	# Mobile data switched on while on Wi-Fi: take it over, so that it is
+	# disconnected now and comes back when Wi-Fi is gone.
+	if [ "$type" = gsm ]; then
+		evaluate
+		exit 0
+	fi
+	[ "$type" = wifi ] || exit 0
+	# The connectivity check finishes a few seconds after "up"; while mobile
+	# data is connected the global state stays "full", so no connectivity
+	# event follows. Poll in the background instead of blocking the dispatcher.
+	( for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+		sleep 5
+		wifi_ok && break
+	  done
+	  evaluate ) </dev/null >/dev/null 2>&1 &
+	;;
+down)
+	[ -s $STATE ] && evaluate
+	;;
+connectivity-change)
+	evaluate
+	;;
+esac
+exit 0

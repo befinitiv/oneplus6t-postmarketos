@@ -238,6 +238,32 @@ The recipe builds with pmbootstrap's crossdirect, which compiles with the PC's
 native cross compiler. Upstream disables it only because of an ARMv7 compiler
 crash.
 
+## Mobile data
+
+NetworkManager keeps mobile data connected next to Wi-Fi. Traffic goes over
+Wi-Fi, but the LTE connection stays up and costs about 15 mA in suspend
+(measured with a SIM in: 23-35 mA with mobile data off, 41-47 mA with it on).
+
+`extras/networkmanager/60-wwan-wifi-switch` is a NetworkManager dispatcher
+script that disconnects mobile data while a Wi-Fi connection reaches the
+internet, and reconnects it 3-6 s after Wi-Fi is gone:
+
+- Mobile data is only switched off when NetworkManager's connectivity check
+  passes on Wi-Fi, so a Wi-Fi network without internet access (a captive
+  portal, a broken router) leaves it on.
+- It only reconnects mobile data that it disconnected itself. Mobile data
+  switched off by hand stays off; mobile data switched on while on Wi-Fi is
+  disconnected and comes back once Wi-Fi is gone. With the modem switched off
+  it does nothing.
+- Calls and SMS are not affected, as the modem stays registered. MMS needs
+  mobile data, so it arrives only once the phone is off Wi-Fi.
+
+Install it with:
+
+```sh
+sudo install -o root -g root -m 0755 extras/networkmanager/60-wwan-wifi-switch /etc/NetworkManager/dispatcher.d/
+```
+
 ## Building
 
 With [pmbootstrap](https://docs.postmarketos.org/pmbootstrap/), copy a recipe
