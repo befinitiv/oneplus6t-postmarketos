@@ -5,7 +5,7 @@ maintainer="Casey Connolly <kcxt@postmarketos.org>"
 _flavor="postmarketos-qcom-sdm845"
 pkgname=linux-$_flavor
 pkgver=7.1_rc1
-pkgrel=29
+pkgrel=47
 pkgdesc="Mainline Kernel fork for SDM845 devices"
 arch="aarch64"
 _carch="arm64"
@@ -73,6 +73,14 @@ source="
 	ASoC-codecs-wcd934x-always-release-the-external-clock.patch
 	serial-qcom-geni-power-down-open-ports-in-system-suspend.patch
 	scsi-ufs-core-drop-the-OPP-in-system-suspend.patch
+	slimbus-qcom-ngd-ctrl-support-the-second-ngd-controller.patch
+	slimbus-qcom-ngd-ctrl-remove-channels-when-a-stream-stops.patch
+	ASoC-qcom-q6dsp-add-the-slimbus-7-ports.patch
+	ASoC-codecs-add-the-wcn3990-bluetooth-slimbus-interface.patch
+	ASoC-qcom-sdm845-support-bluetooth-sco-on-slimbus-7.patch
+	arm64-dts-qcom-sdm845-add-the-bluetooth-slimbus-controller.patch
+	arm64-dts-qcom-sdm845-oneplus-route-bluetooth-sco-audio.patch
+	Bluetooth-SCO-let-the-controller-encode-msbc.patch
 "
 builddir="$srcdir/linux-$_tag"
 
@@ -122,7 +130,7 @@ package() {
 
 sha512sums="
 94da173aaf74dd33ef8ff9015e92759481cd0da5bd8a1e52c8664fd372d48a1155655001ad2e9d26557733c71ae8bc448e4ebdf1372b8f32159907a35f0306a9  linux-sdm845-7.1-rc1-r0.tar.gz
-53ed3f77741f865128b004bed129334e90bc7fbe4a16932265235e8eaa4d6b450dbf7a6408c7f0c86db823662c3b6d6628a15ddcd03e43f7300818ace0313674  config-postmarketos-qcom-sdm845.aarch64
+6153845a0aabedc9d0787389e8097a6588c1d165135b1ae303c8b107d0f1d191ebf0160a30fbd0cab294b3b11cdae91f42c2ccb6bf4111161581fbb8473117b5  config-postmarketos-qcom-sdm845.aarch64
 e2555390d48cbbdc32a7d3f0c27599ff88f2fe3e786d1d0086caaa5b092cc3edcb6e95e2fb07034edb3793f6dc954da0662c723202eb7e2c4956c99b50919b12  libbpf-Fix-UAF-in-strset__add_str.patch
 e8b595f3e076896dc38f249c8908d58e2e6a858eaa77fe1e680f27db0e76d3d74c0b5dfebb7a4c57d546fee0b0f6eb81a38b20dfd72f985c9d02f28d79a5eceb  enable-dynamic-ftrace.patch
 d65512e539d8e344cabe57f5c9a5f045baf46cc017ca472a38a8f3710c24d8dbe53a0865f5924a0a344b0e66baf4abb08f7421cb8a0704838d03131435ee3f2b  tools-include-define-u128.patch
@@ -154,4 +162,12 @@ eaa633ff6b26393667643b0bb14649b9712078828d7b6830e94c0e10e80ed17b58c71e6daeefdb8f
 1be8e532a1bd3190ae651aec3aa0da8ce599f7a467a54824e58578b46827be916e2b578dcc27b814ccfcad9d12fbe91ab6b94d2e79c67b361e15d92f2e9c3676  ASoC-codecs-wcd934x-always-release-the-external-clock.patch
 8a1bff54d951e964a359ba3a99dca108de9d94d2c9ee5465a8984e87351304b6a0c682e8c625dadf72f073aee6f4ad340c99fe784eb5cd67a34a6051978210ad  serial-qcom-geni-power-down-open-ports-in-system-suspend.patch
 b52312e68d39e576b781b06e76234a9e40825526f6a122d377e6b010ea2bc43aeef98c4c32a23f6c9e1d38d72725f26fb46894e8246721fdad4de791ea5b17f9  scsi-ufs-core-drop-the-OPP-in-system-suspend.patch
+357011d7ae5382bd1b8e4a595bdd9a532bb988efeee723816ab2e7df50a1182f938a276b6d2c08170e3074b541018ae1d7c44838cf324ef4bd8933c2c615c74b  slimbus-qcom-ngd-ctrl-support-the-second-ngd-controller.patch
+0696a966f93720b4055b86b0b169c18e660ef411e1a1b7f9c181f6eadf757e201d19a822ba26c1cc31e92e021b1f4e33ac3bacd129e40884ff2e5dd249b6169a  slimbus-qcom-ngd-ctrl-remove-channels-when-a-stream-stops.patch
+cc5623e63a3c0920719e96b259db319840c0e82be61d756fdbdc88a574ed124eecc09142af0a738c615be0582d71de2869926bdd027c74a96c80d99a8e243719  ASoC-qcom-q6dsp-add-the-slimbus-7-ports.patch
+47e975b4f969eeb044a7776918c1516f59c77a649ed909227f4e5cf60c900df9652839a9ff9ce59956423830ccb40c7b36f39bd815611a446bbe56a94e431964  ASoC-codecs-add-the-wcn3990-bluetooth-slimbus-interface.patch
+0fbbc3e66b7effd51230733a4a9926f8e72e28d86242c0f9a50a55207069fd6791d3e0083c132e469390a3253d7199a27310dff60da049a27e50d5c41888cd5d  ASoC-qcom-sdm845-support-bluetooth-sco-on-slimbus-7.patch
+7713a4aecfdf34db0c521c865ecc97715e2651af68f728c06dc6f873fc2206bb46108bddd9d93c04449cb7ca13cfbe1ea046f1745a525da75a2d6dc0ff297833  arm64-dts-qcom-sdm845-add-the-bluetooth-slimbus-controller.patch
+763dc2965eaae40f99cf2d78c5dbed3f417df5037a67708250001437812ca38b0c8dac5f6d481230e0aa4f8c9810b9303d003ba0fbe0b37f760d8c3be0aa1ca0  arm64-dts-qcom-sdm845-oneplus-route-bluetooth-sco-audio.patch
+9dbe872ce764b0589cafda85235ac4ece0438c8a4f84ca4721940006932118efbcace238e0e714c80c6d5d4ee0ec134735b873ca6d9728e085ed711e84518da8  Bluetooth-SCO-let-the-controller-encode-msbc.patch
 "

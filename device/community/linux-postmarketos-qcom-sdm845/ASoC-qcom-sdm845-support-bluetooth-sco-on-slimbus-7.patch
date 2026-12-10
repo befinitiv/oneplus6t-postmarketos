@@ -1,0 +1,123 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ASoC: qcom: sdm845: support Bluetooth SCO on SLIMBUS_7
+
+Set the WCN3990's SLIMbus channels (157 for RX, 159 for TX, as
+downstream) on the SLIMBUS_7 links and run them mono at the SCO rate:
+8 kHz for CVSD, 16 kHz for wideband (mSBC), selected with the
+"BT SampleRate" control (default from the bt_sco_rate parameter).
+---
+--- a/sound/soc/qcom/sdm845.c
++++ b/sound/soc/qcom/sdm845.c
+@@ -208,6 +208,7 @@
+ 		ret = sdm845_tdm_snd_hw_params(substream, params);
+ 		break;
+ 	case SLIMBUS_0_RX...SLIMBUS_6_TX:
++	case SLIMBUS_7_RX...SLIMBUS_7_TX:
+ 		ret = sdm845_slim_snd_hw_params(substream, params);
+ 		break;
+ 	case QUATERNARY_MI2S_RX:
+@@ -247,6 +248,8 @@
+ 	unsigned int tx_ch[SLIM_MAX_TX_PORTS] = {128, 129, 130, 131, 132, 133,
+ 					    134, 135, 136, 137, 138, 139,
+ 					    140, 141, 142, 143};
++	unsigned int bt_rx_ch[] = {157, 158};
++	unsigned int bt_tx_ch[] = {159, 160, 161};
+ 	int rval, i;
+ 
+ 
+@@ -288,6 +291,16 @@
+ 			return rval;
+ 		}
+ 		break;
++	case SLIMBUS_7_RX...SLIMBUS_7_TX:
++		/* Bluetooth (WCN3990) SLIMbus channels, as used downstream */
++		for_each_rtd_codec_dais(rtd, i, codec_dai) {
++			rval = snd_soc_dai_set_channel_map(codec_dai,
++						ARRAY_SIZE(bt_tx_ch), bt_tx_ch,
++						ARRAY_SIZE(bt_rx_ch), bt_rx_ch);
++			if (rval != 0 && rval != -ENOTSUPP)
++				return rval;
++		}
++		break;
+ 	case SLIMBUS_0_RX...SLIMBUS_6_TX:
+ 		/* setting up wcd multiple times for slim port is redundant */
+ 		if (pdata->slim_port_setup || !link->no_pcm)
+@@ -431,6 +444,7 @@
+ 		}
+ 		break;
+ 	case SLIMBUS_0_RX...SLIMBUS_6_TX:
++	case SLIMBUS_7_RX...SLIMBUS_7_TX:
+ 		break;
+ 
+ 	default:
+@@ -488,6 +502,7 @@
+ 		break;
+ 
+ 	case SLIMBUS_0_RX...SLIMBUS_6_TX:
++	case SLIMBUS_7_RX...SLIMBUS_7_TX:
+ 		break;
+ 
+ 	default:
+@@ -524,6 +539,10 @@
+ 	.shutdown = sdm845_snd_shutdown,
+ };
+ 
++static unsigned int bt_sco_rate = 8000;
++module_param(bt_sco_rate, uint, 0644);
++MODULE_PARM_DESC(bt_sco_rate, "Bluetooth SCO SLIMbus sample rate (8000 or 16000)");
++
+ static int sdm845_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
+ 				struct snd_pcm_hw_params *params)
+ {
+@@ -532,9 +551,15 @@
+ 	struct snd_interval *channels = hw_param_interval(params,
+ 					SNDRV_PCM_HW_PARAM_CHANNELS);
+ 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+ 
+ 	rate->min = rate->max = DEFAULT_SAMPLE_RATE_48K;
+ 	channels->min = channels->max = 2;
++	if (cpu_dai->id == SLIMBUS_7_RX || cpu_dai->id == SLIMBUS_7_TX) {
++		/* Bluetooth SCO: 8 kHz (CVSD) or 16 kHz (mSBC), mono */
++		rate->min = rate->max = bt_sco_rate;
++		channels->min = channels->max = 1;
++	}
+ 	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
+ 
+ 	return 0;
+@@ -548,9 +573,35 @@
+ 	SND_SOC_DAPM_MIC("Int Mic", NULL),
+ };
+ 
++static const char *const bt_sco_rate_text[] = { "8000", "16000" };
++static SOC_ENUM_SINGLE_EXT_DECL(bt_sco_rate_enum, bt_sco_rate_text);
++
++static int sdm845_bt_sco_rate_get(struct snd_kcontrol *kcontrol,
++				  struct snd_ctl_elem_value *ucontrol)
++{
++	ucontrol->value.enumerated.item[0] = bt_sco_rate == 16000;
++	return 0;
++}
++
++static int sdm845_bt_sco_rate_put(struct snd_kcontrol *kcontrol,
++				  struct snd_ctl_elem_value *ucontrol)
++{
++	unsigned int rate = ucontrol->value.enumerated.item[0] ? 16000 : 8000;
++
++	if (ucontrol->value.enumerated.item[0] > 1)
++		return -EINVAL;
++	if (rate == bt_sco_rate)
++		return 0;
++	bt_sco_rate = rate;
++	return 1;
++}
++
+ static const struct snd_kcontrol_new sdm845_snd_controls[] = {
+ 	SOC_DAPM_PIN_SWITCH("Headphone Jack"),
+ 	SOC_DAPM_PIN_SWITCH("Headset Mic"),
++	/* 8 kHz for CVSD, 16 kHz for wideband (mSBC) SCO links */
++	SOC_ENUM_EXT("BT SampleRate", bt_sco_rate_enum,
++		     sdm845_bt_sco_rate_get, sdm845_bt_sco_rate_put),
+ };
+ 
+ static void sdm845_add_ops(struct snd_soc_card *card)

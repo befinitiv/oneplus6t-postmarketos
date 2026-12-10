@@ -1,0 +1,71 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] arm64: dts: qcom: sdm845-oneplus: route Bluetooth SCO audio over SLIMbus
+
+Enable the Bluetooth SLIMbus controller with the WCN3990's interface and
+ported generic devices, and add the SLIMBUS_7 links to the sound card.
+---
+--- a/arch/arm64/boot/dts/qcom/sdm845-oneplus-common.dtsi
++++ b/arch/arm64/boot/dts/qcom/sdm845-oneplus-common.dtsi
+@@ -1180,6 +1180,62 @@
+ 			sound-dai = <&wcd9340 5>; /* AIF3_CAP */
+ 		};
+ 	};
++
++	bt-sco-rx-dai-link {
++		link-name = "BT SCO Playback";
++		cpu {
++			sound-dai = <&q6afedai SLIMBUS_7_RX>;
++		};
++
++		platform {
++			sound-dai = <&q6routing>;
++		};
++
++		codec {
++			sound-dai = <&wcn3990_slim 0>;
++		};
++	};
++
++	bt-sco-tx-dai-link {
++		link-name = "BT SCO Capture";
++		cpu {
++			sound-dai = <&q6afedai SLIMBUS_7_TX>;
++		};
++
++		platform {
++			sound-dai = <&q6routing>;
++		};
++
++		codec {
++			sound-dai = <&wcn3990_slim 1>;
++		};
++	};
++};
++
++&slimbam_bt {
++	status = "okay";
++};
++
++&slim_bt {
++	status = "okay";
++
++	slim@3 {
++		reg = <3>;
++		#address-cells = <2>;
++		#size-cells = <0>;
++
++		wcn3990_ifd: ifd@0,0 {
++			compatible = "slim217,220";
++			reg = <0 0>;
++		};
++
++		wcn3990_slim: bt@1,0 {
++			compatible = "slim217,220";
++			reg = <1 0>;
++			slim-ifc-dev = <&wcn3990_ifd>;
++			#sound-dai-cells = <1>;
++		};
++	};
+ };
+ 
+ &uart6 {

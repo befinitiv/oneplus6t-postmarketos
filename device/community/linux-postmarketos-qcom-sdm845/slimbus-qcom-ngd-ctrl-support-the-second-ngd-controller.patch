@@ -1,0 +1,69 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] slimbus: qcom-ngd-ctrl: support the second NGD controller
+
+SDM845 has a second SLIMbus controller at 0x17240000, wired to the
+WCN3990 Bluetooth chip. Its NGD is number 3; the number also selects the
+ADSP's SLIMbus instance (id >> 1). The NGD register block was computed as
+id * offset + (id - 1) * size, which only holds for NGD 1: as in the
+downstream driver, odd NGDs sit at the controller's first offset and
+even ones one block further.
+
+The NGD platform driver was also registered once per controller; the
+second registration failed with "Driver 'qcom,slim-ngd' is already
+registered". Register it with the first controller and unregister it
+with the last.
+---
+--- a/drivers/slimbus/qcom-ngd-ctrl.c
++++ b/drivers/slimbus/qcom-ngd-ctrl.c
+@@ -1423,6 +1423,8 @@
+ }
+ 
+ static struct platform_driver qcom_slim_ngd_driver;
++static DEFINE_MUTEX(qcom_slim_ngd_driver_lock);
++static unsigned int qcom_slim_ngd_driver_users;
+ #define QCOM_SLIM_NGD_DRV_NAME	"qcom,slim-ngd"
+ 
+ static const struct of_device_id qcom_slim_ngd_dt_match[] = {
+@@ -1551,8 +1553,15 @@
+ 			kfree(ngd);
+ 			return ret;
+ 		}
+-		ngd->base = ctrl->base + ngd->id * data->offset +
+-					(ngd->id - 1) * data->size;
++		/*
++		 * NGDs with an odd number (1, 3) sit at the first offset of
++		 * their controller, even ones one block further, as in the
++		 * downstream driver. The number also selects the ADSP's
++		 * SLIMbus instance (id >> 1), so the Bluetooth controller on
++		 * SDM845 is NGD 3 at offset 0x1000.
++		 */
++		ngd->base = ctrl->base + data->offset +
++					((ngd->id - 1) & 1) * data->size;
+ 
+ 		return 0;
+ 	}
+@@ -1662,7 +1671,11 @@
+ 		goto err_pdr_lookup;
+ 	}
+ 
+-	platform_driver_register(&qcom_slim_ngd_driver);
++	/* The NGD driver is shared by all controllers: register it once */
++	mutex_lock(&qcom_slim_ngd_driver_lock);
++	if (!qcom_slim_ngd_driver_users++)
++		platform_driver_register(&qcom_slim_ngd_driver);
++	mutex_unlock(&qcom_slim_ngd_driver_lock);
+ 	return of_qcom_slim_ngd_register(dev, ctrl);
+ 
+ err_pdr_alloc:
+@@ -1676,7 +1689,10 @@
+ 
+ static void qcom_slim_ngd_ctrl_remove(struct platform_device *pdev)
+ {
+-	platform_driver_unregister(&qcom_slim_ngd_driver);
++	mutex_lock(&qcom_slim_ngd_driver_lock);
++	if (!--qcom_slim_ngd_driver_users)
++		platform_driver_unregister(&qcom_slim_ngd_driver);
++	mutex_unlock(&qcom_slim_ngd_driver_lock);
+ }
+ 
+ static void qcom_slim_ngd_remove(struct platform_device *pdev)

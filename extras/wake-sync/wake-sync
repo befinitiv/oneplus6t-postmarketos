@@ -1,25 +1,52 @@
 #!/bin/sh
-# Run by wake-sync.timer, which wakes the phone from suspend every 10 minutes
-# so that mail and chat apps can fetch new messages. If the phone was asleep
-# and the screen is still off, give the apps time to sync, then suspend again:
-# GNOME does not suspend again by itself after a wake without user activity.
+# Suspend the phone again after it woke up on its own, with the screen off.
 #
-# Calls and SMS do not need this: they wake the phone through the modem.
+# GNOME only suspends after a period of user inactivity, and it does not
+# suspend again after a wake without user activity. But the phone wakes up
+# without any: wake-sync.timer wakes it every 10 minutes so that mail and chat
+# apps can fetch new messages, and the modem wakes it for calls and SMS, and
+# every minute or two to sync its file system through rmtfs. Without this the
+# phone then stayed awake, with the screen off, until it was next used.
+#
+#   wake-sync           run by wake-sync.timer: give apps WINDOW (75) seconds
+#                       to sync, then suspend again
+#   wake-sync --resume  run by wake-resuspend.service after every resume:
+#                       suspend again after RESUME_WINDOW (10) seconds, long
+#                       enough for ModemManager to fetch an SMS; leaves timer
+#                       wakes to the timer's own run
+#
+# The phone stays awake if the screen is on (a call rings, or someone pressed
+# the power button), during calls, and if a program blocks suspend.
 
 WINDOW=${WAKE_SYNC_WINDOW:-75}
+RESUME_WINDOW=${WAKE_RESUSPEND_WINDOW:-10}
 BL=/sys/class/backlight/ae94000.dsi.0/bl_power
 
 screen_off() { [ "$(cat $BL)" = 4 ]; }
+since() { echo $(( $(date +%s) - ${1:-0} )); }
+usec_ts() { systemctl show "$1" -p "$2" --timestamp=unix --value | tr -d @; }
 
 # Only act right after a wake from suspend: if the phone was awake anyway,
 # the normal idle handling applies.
-resumed=$(systemctl show systemd-suspend.service -p ExecMainExitTimestamp \
-	--timestamp=unix --value | tr -d @)
-[ -n "$resumed" ] && [ $(( $(date +%s) - resumed )) -le 60 ] || exit 0
-
+resumed=$(usec_ts systemd-suspend.service ExecMainExitTimestamp)
+[ -n "$resumed" ] && [ "$(since "$resumed")" -le 60 ] || exit 0
 screen_off || exit 0
-echo "woke from suspend, syncing for ${WINDOW}s"
-sleep "$WINDOW"
+
+if [ "$1" = --resume ]; then
+	sleep "$RESUME_WINDOW"
+	# a timer wake: wake-sync.service gives the apps their longer window
+	trig=$(usec_ts wake-sync.timer LastTriggerUSec)
+	if [ -n "$trig" ] && [ "$(since "$trig")" -le $((RESUME_WINDOW + 60)) ] ||
+	   [ "$(systemctl is-active wake-sync.service)" != inactive ]; then
+		exit 0
+	fi
+	# a later suspend and resume started its own run
+	[ "$(usec_ts systemd-suspend.service ExecMainExitTimestamp)" = "$resumed" ] || exit 0
+	echo "woke from suspend without user activity"
+else
+	echo "woke from suspend, syncing for ${WINDOW}s"
+	sleep "$WINDOW"
+fi
 
 if ! screen_off; then
 	echo "screen turned on, staying awake"
@@ -31,4 +58,5 @@ if mmcli -m any --voice-list-calls 2>/dev/null | grep -q "/Call/"; then
 fi
 
 echo "suspending again"
+# respects programs that block suspend: then this fails and the phone stays awake
 systemctl suspend

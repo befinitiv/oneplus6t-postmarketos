@@ -1,0 +1,11 @@
+[Unit]
+Description=Suspend again after a wake without user activity
+After=suspend.target
+
+[Service]
+Type=oneshot
+# detached: this unit is part of the suspend transaction it would start again
+ExecStart=/usr/bin/systemd-run --quiet --collect --description="Suspend again after a wake without user activity" /usr/local/bin/wake-sync --resume
+
+[Install]
+WantedBy=suspend.target

@@ -1,0 +1,31 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] screen-saver-manager: do not turn the screen on for every resume
+
+Phones wake from suspend without the user too: on the OnePlus 6T the
+modem wakes the system every one to two minutes to sync its file system
+through rmtfs, and timers wake it to fetch mail. Phosh turned the screen
+on for each resume, so it stayed on until the idle timeout, and the phone
+did not suspend again.
+
+Wakes meant for the user still turn the screen on: the power key press
+that woke the phone unblanks like any key press, and calls and
+notifications use the wakeup-screen action.
+---
+--- a/src/screen-saver-manager.c
++++ b/src/screen-saver-manager.c
+@@ -558,7 +558,14 @@
+   } else {
+     PhoshIdleManager *idle_manager;
+ 
+-    phosh_screen_saver_manager_wakeup_screen (self);
++    /*
++     * Don't turn the screen on for every resume: phones also wake up without
++     * the user, e.g. when the modem syncs its file system or a timer lets
++     * apps fetch mail, and the screen then stayed on until the idle timeout,
++     * which also kept the phone from suspending again. Wakes meant for the
++     * user turn it on anyway: the power key press unblanks like any key
++     * press, and calls and notifications use the wakeup-screen action.
++     */
+ 
+     idle_manager = phosh_idle_manager_get_default ();
+     phosh_idle_manager_reset_timers (idle_manager);

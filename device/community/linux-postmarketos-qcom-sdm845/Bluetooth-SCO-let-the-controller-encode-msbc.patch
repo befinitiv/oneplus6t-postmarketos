@@ -1,0 +1,51 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] Bluetooth: SCO: optionally let the controller encode mSBC
+
+On the OnePlus 6T the WCN3990 does not exchange SCO audio over HCI: it
+is wired to the audio DSP over SLIMbus and carries linear PCM there. For
+wideband speech the controller then has to encode mSBC itself, which the
+enhanced synchronous connection setup supports with BT_CODEC_MSBC (air
+coding mSBC, input coding linear PCM). User space (PipeWire) asks for a
+transparent SCO socket and encodes mSBC itself, so add a module parameter
+that turns transparent sockets into controller-encoded mSBC on a given
+data path. Off by default.
+---
+--- a/net/bluetooth/sco.c
++++ b/net/bluetooth/sco.c
+@@ -34,6 +34,7 @@
+ #include <net/bluetooth/sco.h>
+ 
+ static bool disable_esco;
++static int msbc_offload_path = -1;
+ 
+ static const struct proto_ops sco_sock_ops;
+ 
+@@ -984,8 +985,20 @@
+ 
+ 		switch (sco_pi(sk)->setting & SCO_AIRMODE_MASK) {
+ 		case SCO_AIRMODE_TRANSP:
+-			if (enhanced_sync_conn_capable(hdev))
++			if (!enhanced_sync_conn_capable(hdev))
++				break;
++			if (msbc_offload_path >= 0) {
++				/*
++				 * The controller encodes mSBC itself and
++				 * exchanges linear PCM over its own audio
++				 * path, as for controllers wired to the audio
++				 * DSP (e.g. WCN3990 over SLIMbus).
++				 */
++				sco_pi(sk)->codec.id = BT_CODEC_MSBC;
++				sco_pi(sk)->codec.data_path = msbc_offload_path;
++			} else {
+ 				sco_pi(sk)->codec.id = BT_CODEC_TRANSPARENT;
++			}
+ 			break;
+ 		}
+ 
+@@ -1623,3 +1636,6 @@
+ 
+ module_param(disable_esco, bool, 0644);
+ MODULE_PARM_DESC(disable_esco, "Disable eSCO connection creation");
++
++module_param(msbc_offload_path, int, 0644);
++MODULE_PARM_DESC(msbc_offload_path, "Let the controller encode mSBC for transparent SCO sockets, exchanging PCM on this data path (-1: off)");

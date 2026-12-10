@@ -1,0 +1,548 @@
+#!/usr/bin/env python3
+# bt-call-audio: send phone calls to a connected Bluetooth headset.
+#
+# On the OnePlus 6T, Bluetooth SCO audio does not go over HCI: the WCN3990
+# exchanges it with the ADSP over SLIMbus (kernel: SLIMBUS_7 ports, wcn3990-btfm
+# codec). The voice path is routed by the UCM profile "Voice Call (Bluetooth)",
+# but the Bluetooth chip only answers on SLIMbus while the SCO link is up.
+#
+# callaudiod selects "Voice Call (Earpiece, Mic)" once a call is answered. When
+# a Bluetooth headset is connected, this daemon instead (already when an
+# outgoing call starts dialing, so the ringback is heard in the headset):
+#   1. switches the headset to HFP: CVSD (8 kHz), or with BT_CALL_WIDEBAND=1
+#      and the kernel's bluetooth.msbc_offload_path set, mSBC (16 kHz,
+#      encoded by the Bluetooth controller), and sets the SLIMbus rate to match,
+#   2. holds the SCO link open with a capture stream on the headset source
+#      (the stream itself receives nothing; audio flows over SLIMbus),
+#   3. switches the sound card to "Voice Call (Bluetooth)", which moves the
+#      running call to the SLIMbus ports.
+# When the call ends it releases the headset back to its previous profile.
+# The call screen's speaker button keeps working: speaker on moves the call to
+# the loudspeaker, speaker off (callaudiod selects the earpiece profile) moves
+# it back to the headset.
+#
+# It also offers the call's audio output on the session bus, for a call screen
+# that lets you pick earpiece, speaker or headset (see the libcall-ui patches):
+#   name/path  org.postmarketos.CallAudioOutput, /org/postmarketos/CallAudioOutput
+#   Output     s   "earpiece", "speaker", "bluetooth", or "" without a call
+#   Outputs    as  the outputs to choose from; "bluetooth" only with a headset
+#   HeadsetName s  the headset's name
+#   SelectOutput(s)  move the call there. Earpiece stays chosen until the call
+#                    ends; the speaker is switched through callaudiod.
+
+import json
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+
+from gi.repository import Gio, GLib
+
+ALSA_CARD = "alsa_card.platform-sound"
+BT_PROFILE = "Voice Call (Bluetooth)"
+EARPIECE_PROFILE = "Voice Call (Earpiece, Mic)"
+SPEAKER_PROFILE = "Voice Call (Mic, Speaker)"
+HFP_PROFILES = ("headset-head-unit-cvsd", "headset-head-unit")
+ENV = dict(os.environ, LC_ALL="C")
+WIDEBAND = os.environ.get("BT_CALL_WIDEBAND") == "1"
+MSBC_PARAM = "/sys/module/bluetooth/parameters/msbc_offload_path"
+
+# MMCallState: dialing, ringing-out, active, held
+CALL_STATES = (1, 2, 4, 5)
+
+BUS_NAME = "org.postmarketos.CallAudioOutput"
+OBJ_PATH = "/org/postmarketos/CallAudioOutput"
+IFACE_XML = """
+<node>
+  <interface name="org.postmarketos.CallAudioOutput">
+    <method name="SelectOutput"><arg type="s" name="output" direction="in"/></method>
+    <property name="Output" type="s" access="read"/>
+    <property name="Outputs" type="as" access="read"/>
+    <property name="HeadsetName" type="s" access="read"/>
+  </interface>
+</node>
+"""
+
+
+def log(*a):
+    print(*a, flush=True)
+
+
+def pactl(*args, check=True):
+    r = subprocess.run(["pactl", *args], env=ENV, capture_output=True, text=True)
+    if check and r.returncode:
+        log("pactl", *args, "failed:", r.stderr.strip())
+    return r
+
+
+def pactl_json(*args):
+    r = pactl("-f", "json", *args, check=False)
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return []
+
+
+def set_profile(card, profile):
+    """Select a card profile without WirePlumber saving it (pactl would save
+    it, and WirePlumber would restore e.g. the Bluetooth call profile after
+    the next boot)."""
+    try:
+        objs = json.loads(subprocess.run(["pw-dump"], env=ENV, capture_output=True,
+                                         text=True).stdout)
+    except ValueError:
+        objs = []
+    for o in objs:
+        info = o.get("info") or {}
+        if o.get("type") != "PipeWire:Interface:Device" or \
+                (info.get("props") or {}).get("device.name") != card:
+            continue
+        for p in (info.get("params") or {}).get("EnumProfile", []):
+            if p.get("name") == profile:
+                r = subprocess.run(["pw-cli", "set-param", str(o["id"]), "Profile",
+                                    "{ index: %d, save: false }" % p["index"]],
+                                   env=ENV, capture_output=True, text=True)
+                if r.returncode:
+                    log("setting", card, "to", profile, "failed:", r.stderr.strip())
+                return r.returncode == 0
+    log("no profile", repr(profile), "on", card)
+    return False
+
+
+def cards():
+    return {c["name"]: c for c in pactl_json("list", "cards")}
+
+
+def bt_card(cs):
+    for name, c in cs.items():
+        if name.startswith("bluez_card.") and any(p in c.get("profiles", {}) for p in HFP_PROFILES):
+            return c
+    return None
+
+
+def msbc_offload():
+    try:
+        with open(MSBC_PARAM) as f:
+            return int(f.read()) >= 0
+    except (OSError, ValueError):
+        return False
+
+
+def hfp_profile(profiles):
+    """Pick the hands-free profile and the SLIMbus rate it needs. PipeWire
+    only adds a "-cvsd" profile when the headset also supports mSBC; then
+    "headset-head-unit" is mSBC."""
+    if "headset-head-unit-cvsd" in profiles:
+        if WIDEBAND and "headset-head-unit" in profiles:
+            if msbc_offload():
+                return "headset-head-unit", 16000
+            log("wideband needs bluetooth.msbc_offload_path, using CVSD")
+        return "headset-head-unit-cvsd", 8000
+    return "headset-head-unit", 8000
+
+
+def set_bt_rate(alsa, rate):
+    card = (alsa.get("properties") or {}).get("alsa.card", "0")
+    r = subprocess.run(["amixer", "-q", "-c", str(card), "cset", "name=BT SampleRate", str(rate)],
+                       env=ENV, capture_output=True, text=True)
+    if r.returncode:
+        log("setting BT SampleRate failed:", r.stderr.strip())
+
+
+BT_ROUTES = ("SLIMBUS_7_RX Voice Mixer VoiceMMode1", "VoiceMMode1 Capture Mixer SLIMBUS_7_TX",
+             "SLIMBUS_7_RX Audio Mixer MultiMedia1", "MultiMedia2 Mixer SLIMBUS_7_TX")
+
+
+def bt_routes_off(alsa):
+    """Stop anything still routed to the Bluetooth chip's SLIMbus ports. A
+    port that runs while the SCO link comes up stays silent: the chip only
+    attaches the link to a port enabled after it."""
+    card = (alsa.get("properties") or {}).get("alsa.card", "0")
+    for ctl in BT_ROUTES:
+        subprocess.run(["amixer", "-q", "-c", str(card), "cset", "name=" + ctl, "0"],
+                       env=ENV, capture_output=True)
+
+
+def callaudiod_speaker(on):
+    """Switch the speaker through callaudiod, so its SpeakerState (and the call
+    screen's speaker button) stays right."""
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        bus.call_sync("org.mobian_project.CallAudio", "/org/mobian_project/CallAudio",
+                      "org.mobian_project.CallAudio", "EnableSpeaker",
+                      GLib.Variant("(b)", (on,)), GLib.VariantType("(b)"),
+                      Gio.DBusCallFlags.NONE, 5000, None)
+        return True
+    except GLib.Error as e:
+        log("callaudiod EnableSpeaker failed:", e.message)
+        return False
+
+
+def mm_call_active():
+    """True if ModemManager has an outgoing or answered call, None on error.
+    Calls are not in ModemManager's object list: read each modem's
+    Voice.Calls and ask every call for its state."""
+    MM = "org.freedesktop.ModemManager1"
+    PROPS = "org.freedesktop.DBus.Properties"
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        objs = bus.call_sync(MM, "/org/freedesktop/ModemManager1",
+                             "org.freedesktop.DBus.ObjectManager", "GetManagedObjects",
+                             None, GLib.VariantType("(a{oa{sa{sv}}})"),
+                             Gio.DBusCallFlags.NONE, 2000, None).unpack()[0]
+        calls = []
+        for ifaces in objs.values():
+            voice = ifaces.get(MM + ".Modem.Voice")
+            if voice:
+                calls += voice.get("Calls") or []
+        for path in calls:
+            try:
+                state = bus.call_sync(MM, path, PROPS, "Get",
+                                      GLib.Variant("(ss)", (MM + ".Call", "State")),
+                                      GLib.VariantType("(v)"),
+                                      Gio.DBusCallFlags.NONE, 2000, None).unpack()[0]
+            except GLib.Error:
+                continue  # removed meanwhile
+            if state in CALL_STATES:
+                return True
+    except GLib.Error as e:
+        log("ModemManager query failed:", e.message)
+        return None
+    return False
+
+
+class Daemon:
+    def __init__(self):
+        self.holder = None      # pw-record keeping the SCO link up
+        self.bt_name = None     # bluez card we took over
+        self.bt_prev = None     # its profile before the call
+        self.bt_addr = None     # its address, to find its source again
+        self.relinks = 0        # link reopened this call
+        self.idle = 0           # checks that found the headset source not running
+        self.stray = None       # since when a call profile is on without a call
+        self.switching = False  # we selected the Bluetooth profile ourselves
+        self.early = False      # took the call before callaudiod switched
+        self.earpiece = False   # earpiece chosen by hand for this call
+        self.state = ("", ["earpiece", "speaker"], "")
+        self.on_state = None    # called with the new state when it changes
+
+    def bt_source(self, addr, state=None):
+        for s in pactl_json("list", "sources"):
+            if s["name"].startswith("bluez_input.") and addr in s["name"]:
+                if state is None or s.get("state") == state:
+                    return s["name"]
+        return None
+
+    @staticmethod
+    def wait(cond, timeout):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            r = cond()
+            if r:
+                return r
+            time.sleep(0.1)
+        return None
+
+    def take(self, alsa, bt):
+        name = bt["name"]
+        addr = name.split(".", 1)[1].replace("_", ":")
+        log("call active, moving it to", name, "(sound card: %s)" % alsa.get("active_profile"))
+        if alsa.get("active_profile") != BT_PROFILE:
+            bt_routes_off(alsa)
+        self.bt_name, self.bt_prev = name, bt.get("active_profile")
+        self.bt_addr = addr
+        prof, rate = hfp_profile(bt["profiles"])
+        set_bt_rate(alsa, rate)
+        set_profile(name, prof)
+        src = self.wait(lambda: cards().get(name, {}).get("active_profile") == prof
+                        and self.bt_source(addr), 5)
+        if not src:
+            log("no headset source appeared, giving up")
+            self.release(restore_alsa=False)
+            return
+        self.start_holder(src)
+        time.sleep(0.3)
+        if self.holder.poll() is not None:
+            log("could not open the headset stream")
+            self.release(restore_alsa=False)
+            return
+        self.switching = True
+        self.early = not (alsa.get("active_profile") or "").startswith("Voice Call")
+        set_profile(ALSA_CARD, BT_PROFILE)
+        log("call audio on the Bluetooth headset (%s, %d Hz)" % (prof, rate))
+
+    def start_holder(self, src):
+        self.holder = subprocess.Popen(
+            ["pw-record", "--target", src, "-P", "{ node.dont-reconnect = true }",
+             "--rate", "8000", "--channels", "1", "/dev/null"],
+            env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        # the chip only answers on SLIMbus once the SCO link is up
+        if not self.wait(lambda: self.bt_source(self.bt_addr, "RUNNING"), 4):
+            log("headset stream did not start")
+
+    def check_holder(self):
+        """PipeWire closes the SCO link (and tells the headset the call is
+        over) when the stream holding it stops: the holder exiting, or its
+        stream being unlinked so the headset source goes idle and suspends.
+        Both happened during calls after switching back to the headset.
+        Redo the whole switch: a link reopened under a running SLIMbus port
+        stays silent."""
+        if not self.holder:
+            return
+        dead = self.holder.poll() is not None
+        if not dead and self.bt_source(self.bt_addr, "RUNNING"):
+            self.idle = 0
+            return
+        self.idle += 1
+        if not dead and self.idle < 2:
+            return
+        err = ""
+        if dead:
+            try:
+                err = (self.holder.communicate(timeout=1)[1] or "").strip()
+            except Exception:
+                pass
+        why = ("pw-record exited %s%s" % (self.holder.returncode, ": " + err.replace("\n", " | ") if err else "")
+               if dead else "headset source not running")
+        self.idle = 0
+        self.relinks += 1
+        if self.relinks > 3:
+            log("headset link dropped (%s), giving up: call stays on the earpiece" % why)
+            self.release(restore_alsa=True)
+            self.earpiece = True
+            self.early = self.switching = False
+            return
+        log("headset link dropped (%s), switching to it again" % why)
+        self.release(restore_alsa=True)
+        self.early = self.switching = False
+
+    def release(self, restore_alsa):
+        if self.holder:
+            self.holder.terminate()
+            try:
+                self.holder.wait(3)
+            except subprocess.TimeoutExpired:
+                self.holder.kill()
+            self.holder = None
+        if self.bt_name and self.bt_name in cards():
+            set_profile(self.bt_name, self.bt_prev or "a2dp-sink")
+        if restore_alsa:
+            set_profile(ALSA_CARD, EARPIECE_PROFILE)
+        self.bt_name = None
+        log("headset released")
+
+    def update(self):
+        self.route()
+        cs = cards()
+        alsa = cs.get(ALSA_CARD) or {}
+        prof = alsa.get("active_profile") or ""
+        bt = bt_card(cs)
+        if self.bt_name and prof == BT_PROFILE:
+            out = "bluetooth"
+        elif prof == SPEAKER_PROFILE:
+            out = "speaker"
+        elif prof.startswith("Voice Call"):
+            out = "earpiece"
+        else:
+            out = ""
+        outs = ["earpiece", "speaker"] + (["bluetooth"] if bt else [])
+        name = (bt.get("properties") or {}).get("device.description", "") if bt else ""
+        state = (out, outs, name)
+        if state != self.state:
+            self.state = state
+            if self.on_state:
+                self.on_state(state)
+
+    def select(self, out):
+        """A choice from the call screen."""
+        log("output selected:", out)
+        speaker = self.state[0] == "speaker"
+        if out == "speaker":
+            self.earpiece = False
+            if not speaker:
+                callaudiod_speaker(True)
+        elif out == "earpiece":
+            self.earpiece = True
+            if speaker:
+                callaudiod_speaker(False)
+            elif self.bt_name:
+                # close the link: moving the call back onto a link that
+                # stayed open often left the headset silent
+                self.release(restore_alsa=True)
+                self.early = self.switching = False
+        elif out == "bluetooth":
+            self.earpiece = False
+            if speaker:
+                # callaudiod selects the earpiece profile, and route() then
+                # takes the call to the headset
+                callaudiod_speaker(False)
+        self.update()
+
+    def route(self):
+        cs = cards()
+        alsa = cs.get(ALSA_CARD)
+        if not alsa:
+            return
+        prof = alsa.get("active_profile") or ""
+        voice = prof.startswith("Voice Call")
+        bt = bt_card(cs)
+        mm = mm_call_active()
+        if mm is False:
+            self.relinks = 0
+        if not voice and mm is False:
+            self.earpiece = False
+        if voice and mm is False and not self.bt_name:
+            # left over after a call: callaudiod selects a call profile at
+            # hang-up and does not always switch back (or its switch fails
+            # while ports are busy). Give a starting call a moment first.
+            now = time.monotonic()
+            if self.stray is None:
+                self.stray = now
+            elif now - self.stray > 3:
+                log("no call, but the sound card is still on", prof, "- switching to HiFi")
+                set_profile(ALSA_CARD, "HiFi")
+                self.stray = None
+                return
+        else:
+            self.stray = None
+
+        if self.bt_name:
+            if self.early and mm is False and prof == BT_PROFILE:
+                # the call ended before callaudiod switched: undo our switch
+                log("call ended before it was answered")
+                self.release(restore_alsa=False)
+                set_profile(ALSA_CARD, "HiFi")
+                self.early = self.switching = False
+            elif not voice or (mm is False and not self.early):
+                # also when the sound card is still on a call profile:
+                # callaudiod's switch back can fail while ports are busy
+                log("call ended")
+                if prof == BT_PROFILE:
+                    set_profile(ALSA_CARD, "HiFi")
+                self.release(restore_alsa=False)
+                self.early = self.switching = False
+            elif self.bt_name not in cs:
+                log("headset disconnected during the call")
+                self.bt_name = None
+                self.release(restore_alsa=True)
+            elif prof == BT_PROFILE:
+                self.switching = False
+                self.check_holder()
+            elif prof == SPEAKER_PROFILE:
+                log("speaker selected, releasing the headset")
+                self.release(restore_alsa=False)
+                self.early = False
+            elif not self.switching:
+                # earpiece selected (callaudiod at answer time, or speaker
+                # off): keep the link and go back to the headset
+                self.early = False
+                self.switching = True
+                set_profile(ALSA_CARD, BT_PROFILE)
+            return
+
+        if not bt or prof == SPEAKER_PROFILE or self.earpiece:
+            return
+        # a call profile alone is not enough: callaudiod also selects one
+        # briefly at hang-up. Trust it only when ModemManager can't be asked.
+        if mm or (voice and mm is None):
+            if prof == BT_PROFILE:
+                # Bluetooth picked by hand: set up the link, then re-select
+                set_profile(ALSA_CARD, EARPIECE_PROFILE)
+            self.take(alsa, bt)
+
+    def run(self):
+        events = queue.Queue()
+        loop = GLib.MainLoop()
+        node = Gio.DBusNodeInfo.new_for_xml(IFACE_XML)
+        conn = None
+        published = list(self.state)
+
+        def get_prop(c, sender, path, iface, prop):
+            out, outs, name = published
+            return {"Output": GLib.Variant("s", out), "Outputs": GLib.Variant("as", outs),
+                    "HeadsetName": GLib.Variant("s", name)}.get(prop)
+
+        def call(c, sender, path, iface, method, params, inv):
+            out = params.unpack()[0]
+            if out not in ("earpiece", "speaker", "bluetooth"):
+                inv.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs",
+                                      "unknown output " + out)
+                return
+            events.put(("select", out))
+            inv.return_value(None)
+
+        def publish(state):
+            # main loop: store the state and announce what changed
+            changed = {}
+            for i, (key, sig) in enumerate((("Output", "s"), ("Outputs", "as"),
+                                             ("HeadsetName", "s"))):
+                if published[i] != state[i]:
+                    published[i] = state[i]
+                    changed[key] = GLib.Variant(sig, state[i])
+            if changed and conn:
+                conn.emit_signal(None, OBJ_PATH, "org.freedesktop.DBus.Properties",
+                                 "PropertiesChanged",
+                                 GLib.Variant("(sa{sv}as)", (node.interfaces[0].name, changed, [])))
+            return False
+
+        def on_bus(c, name):
+            nonlocal conn
+            conn = c
+            c.register_object(OBJ_PATH, node.interfaces[0], call, get_prop, None)
+
+        Gio.bus_own_name(Gio.BusType.SESSION, BUS_NAME, Gio.BusNameOwnerFlags.NONE,
+                         on_bus, None, lambda c, n: log("could not own", n))
+        self.on_state = lambda st: GLib.idle_add(publish, st)
+
+        def feed(cmd, keep):
+            p = subprocess.Popen(cmd, env=ENV, stdout=subprocess.PIPE, text=True)
+            for line in p.stdout:
+                if keep(line):
+                    events.put(True)
+            events.put(None)
+
+        threading.Thread(target=feed, daemon=True, args=(
+            ["pactl", "subscribe"],
+            lambda l: "on card" in l or "on server" in l)).start()
+        threading.Thread(target=feed, daemon=True, args=(
+            ["gdbus", "monitor", "--system", "--dest", "org.freedesktop.ModemManager1"],
+            lambda l: "Call" in l or "StateChanged" in l)).start()
+
+        def tick():
+            # a holder that exits causes no card event: look every 2 s
+            while True:
+                time.sleep(2)
+                if self.holder is not None or self.stray is not None:
+                    events.put(True)
+
+        threading.Thread(target=tick, daemon=True).start()
+
+        def work():
+            self.update()
+            while True:
+                ev = events.get()
+                if isinstance(ev, tuple):
+                    self.select(ev[1])
+                    continue
+                time.sleep(0.05)  # coalesce bursts
+                while ev is not None and not events.empty():
+                    nxt = events.get()
+                    if isinstance(nxt, tuple):
+                        events.put(nxt)
+                        break
+                    ev = nxt
+                if ev is None:
+                    break
+                self.update()
+            log("event source ended")
+            self.release(restore_alsa=False)
+            GLib.idle_add(loop.quit)
+
+        threading.Thread(target=work, daemon=True).start()
+        loop.run()
+        return 1
+
+if __name__ == "__main__":
+    sys.exit(Daemon().run())

@@ -1,0 +1,30 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] power: keep the screen off after resume if it was blanked
+
+Phones wake from suspend without the user too: on the OnePlus 6T the
+modem wakes the system every one to two minutes to sync its file system
+through rmtfs, and timers wake it to fetch mail. gsd-power turned the
+panel on after every resume, so it stayed on until the idle timeout and
+the phone did not suspend again. Only turn it on if the screen saver was
+not active when the system suspended; a wake by the user unblanks the
+screen anyway through the user activity.
+---
+--- a/plugins/power/gsd-power-manager.c
++++ b/plugins/power/gsd-power-manager.c
+@@ -2950,8 +2950,14 @@
+ static void
+ handle_resume_actions (GsdPowerManager *manager)
+ {
+-        /* ensure we turn the panel back on after resume */
+-        enable_monitors (manager);
++        /*
++         * Turn the panel back on after resume, unless it was blanked when the
++         * system suspended: phones also wake up without the user, e.g. for the
++         * modem or a timer, and then the screen should stay off. A wake by the
++         * user unblanks it anyway, through the user activity.
++         */
++        if (!manager->screensaver_active)
++                enable_monitors (manager);
+ 
+         /* set up the delay again */
+         inhibit_suspend (manager);

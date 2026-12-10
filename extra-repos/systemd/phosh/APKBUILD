@@ -7,7 +7,7 @@ maintainer="Stefan Hansson <newbyte@postmarketos.org>"
 pkgname=phosh
 _pkgver=0.59.0
 pkgver=9999$_pkgver
-pkgrel=100
+pkgrel=103
 pkgdesc="Wayland shell for GNOME on mobile devices"
 # armhf: blocked by gnome-shell-schemas
 arch="all !armhf"
@@ -89,6 +89,8 @@ source="https://sources.phosh.mobi/releases/phosh/phosh-${_pkgver/_/.}.tar.xz
 	0005-rotation-manager-fetch-the-current-orientation-after-claiming.patch
 	0006-home-slide-apps-in-and-out-when-switching-along-the-home-bar.patch
 	0007-gnome-shell-manager-use-the-volume-keys-as-the-camera-shutter.patch
+	0008-libcall-ui-pick-earpiece-speaker-or-headset-during-calls.patch
+	0009-screen-saver-manager-do-not-turn-the-screen-on-for-every-resume.patch
 	"
 builddir="$srcdir/$pkgname-${_pkgver/_/.}"
 somask="libphoshsearch.so"
@@ -149,4 +151,6 @@ a85e0a268a37e8ce62ada5905d26c303a626bcb8b27c963a21ee59e23f35eec966fa26c1ee169c80
 a109d4d17595fa62e582436c3782d0d18ca7b83b0fbd8a39d45dc9a99722ac42529baedd140b710a06d6afe5ddc368e3a8499b3884dd193a4a4978edcc91df20  0005-rotation-manager-fetch-the-current-orientation-after-claiming.patch
 679976acec809bec57272c5117155e776af6bd462b59580dea43ed6fef9f29ecc6dd75eb5ef5da86144bb122fa0c8f8ed55dd5f4fc2b79616bb54bd3326a184e  0006-home-slide-apps-in-and-out-when-switching-along-the-home-bar.patch
 efb322c7c3fd4a9e49d82ddf09a34b1748228182db29e9919df53e61d4e134a8ca3793461e181e409432c8660fcba3de8d5029d2bf5728981b0e21d28e489183  0007-gnome-shell-manager-use-the-volume-keys-as-the-camera-shutter.patch
+78d155b192725dc0edfa4c9aa696e6814b3359aae612cdc197b4a98294bc10ae08d0a41ffe043f879a8df0da6624c598d8f798adf16657350f9a6bd03c01acca  0008-libcall-ui-pick-earpiece-speaker-or-headset-during-calls.patch
+be9acaf958ed89bbc04ee9b2f5bee98f9536fd3c2ef51e1ed5f073a231d9945ae24e489a06dc0f9c36dc06b4b85586ab6c293e51712ae0216295f2b1b9ae1df9  0009-screen-saver-manager-do-not-turn-the-screen-on-for-every-resume.patch
 "

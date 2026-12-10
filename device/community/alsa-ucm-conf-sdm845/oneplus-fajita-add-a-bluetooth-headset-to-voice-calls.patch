@@ -1,0 +1,59 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] OnePlus 6T: add a Bluetooth headset to voice calls
+
+The WCN3990 exchanges Bluetooth SCO audio with the ADSP over its own
+SLIMbus controller (SLIMBUS_7 in the DSP), not over HCI. Add a Bluetooth
+device that moves the call audio and the PCMs from the codec (SLIMBUS_0)
+to those ports, and back when disabled. It needs the kernel support for
+SLIMBUS_7 and the WCN3990 SLIMbus codec.
+
+The chip only answers on SLIMbus while the SCO link is up, so the headset
+must already be in its hands-free profile with a stream running when this
+device is enabled; the device has the lowest priority so that it is never
+picked on its own. Moving a running call needs the kernel to recreate the
+voice session when the voice mixer port changes, as for the speaker.
+--- a/ucm2/OnePlus/fajita/VoiceCall.conf
++++ b/ucm2/OnePlus/fajita/VoiceCall.conf
+@@ -114,3 +114,42 @@
+ 		CaptureVolume "ADC4 Volume"
+ 	}
+ }
++
++# Bluetooth headset (HFP): moves the call audio and the PCMs from the codec
++# (SLIMBUS_0) to the WCN3990's SLIMbus ports (SLIMBUS_7, Bluetooth SCO
++# offload). The SCO link must already be open (headset in HFP profile with a
++# stream running), otherwise the Bluetooth chip does not answer on SLIMbus.
++# bt-call-audio (user service) does that and then selects this profile.
++# Low priority, so callaudiod never picks it on its own.
++SectionDevice."Bluetooth" {
++	Comment "Bluetooth Headset"
++
++	EnableSequence [
++		cset "name='SLIMBUS_0_RX Audio Mixer MultiMedia1' 0"
++		cset "name='MultiMedia2 Mixer SLIMBUS_0_TX' 0"
++		cset "name='SLIMBUS_7_RX Voice Mixer VoiceMMode1' 1"
++		cset "name='VoiceMMode1 Capture Mixer SLIMBUS_7_TX' 1"
++		cset "name='SLIMBUS_0_RX Voice Mixer VoiceMMode1' 0"
++		cset "name='VoiceMMode1 Capture Mixer SLIMBUS_0_TX' 0"
++		cset "name='SLIMBUS_7_RX Audio Mixer MultiMedia1' 1"
++		cset "name='MultiMedia2 Mixer SLIMBUS_7_TX' 1"
++	]
++
++	DisableSequence [
++		cset "name='MultiMedia2 Mixer SLIMBUS_7_TX' 0"
++		cset "name='SLIMBUS_7_RX Audio Mixer MultiMedia1' 0"
++		cset "name='VoiceMMode1 Capture Mixer SLIMBUS_0_TX' 1"
++		cset "name='SLIMBUS_0_RX Voice Mixer VoiceMMode1' 1"
++		cset "name='VoiceMMode1 Capture Mixer SLIMBUS_7_TX' 0"
++		cset "name='SLIMBUS_7_RX Voice Mixer VoiceMMode1' 0"
++		cset "name='MultiMedia2 Mixer SLIMBUS_0_TX' 1"
++		cset "name='SLIMBUS_0_RX Audio Mixer MultiMedia1' 1"
++	]
++
++	Value {
++		PlaybackPriority 50
++		PlaybackPCM "hw:${CardId},0" # MultiMedia1
++		CapturePriority 50
++		CapturePCM "hw:${CardId},1" # MultiMedia2
++	}
++}

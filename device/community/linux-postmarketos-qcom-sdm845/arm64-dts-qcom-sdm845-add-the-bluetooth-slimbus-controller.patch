@@ -1,0 +1,43 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] arm64: dts: qcom: sdm845: add the Bluetooth SLIMbus controller
+
+Add the second SLIMbus NGD controller and its BAM, which connect the
+WCN3990 Bluetooth chip to the ADSP. Disabled by default.
+---
+--- a/arch/arm64/boot/dts/qcom/sdm845.dtsi
++++ b/arch/arm64/boot/dts/qcom/sdm845.dtsi
+@@ -4091,6 +4091,34 @@
+ 			status = "disabled";
+ 		};
+ 
++		/* Second SLIMbus, to the WCN3990 Bluetooth/FM audio ports */
++		slimbam_bt: dma-controller@17204000 {
++			compatible = "qcom,bam-v1.7.4", "qcom,bam-v1.7.0";
++			qcom,controlled-remotely;
++			reg = <0 0x17204000 0 0x20000>;
++			num-channels = <23>;
++			interrupts = <GIC_SPI 292 IRQ_TYPE_LEVEL_HIGH>;
++			#dma-cells = <1>;
++			qcom,ee = <1>;
++			qcom,num-ees = <4>;
++			iommus = <&apps_smmu 0x1813 0x0>;
++			status = "disabled";
++		};
++
++		slim_bt: slim-ngd@17240000 {
++			compatible = "qcom,slim-ngd-v2.1.0";
++			reg = <0 0x17240000 0 0x2c000>;
++			interrupts = <GIC_SPI 291 IRQ_TYPE_LEVEL_HIGH>;
++
++			dmas = <&slimbam_bt 3>, <&slimbam_bt 4>;
++			dma-names = "rx", "tx";
++
++			iommus = <&apps_smmu 0x1813 0x0>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
+ 		lmh_cluster1: lmh@17d70800 {
+ 			compatible = "qcom,sdm845-lmh";
+ 			reg = <0 0x17d70800 0 0x400>;

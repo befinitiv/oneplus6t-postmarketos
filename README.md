@@ -12,11 +12,13 @@ official postmarketOS project and has not been reviewed upstream.
 
 | Recipe | Version | What it changes |
 |---|---|---|
-| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r29 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls, cameras missing after some boots, calls and SMS waking the phone, and votes that kept the SoC out of its sleep states |
-| `device/community/alsa-ucm-conf-sdm845` | 3-r1 | The loudspeaker as a call output |
+| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r47 | Bluetooth headsets in calls, kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls, cameras missing after some boots, calls and SMS waking the phone, and votes that kept the SoC out of its sleep states |
+| `device/community/alsa-ucm-conf-sdm845` | 3-r4 | The loudspeaker and Bluetooth headsets as call outputs |
 | `temp/libcamera` | 99990.7.2-r22 | Autofocus and image quality in the software ISP, tuning files, and focus motors that are only powered while a camera streams |
 | `temp/snapshot` | 51.0-r103 | Snapshot camera app that uses the full field of view, follows rotation, records smoothly, takes pictures with the volume keys and opens captures in the image viewer |
-| `extra-repos/systemd/phosh` | 0.59.0-r100 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck and the volume keys as camera shutter |
+| `temp/calls` | 51.1-r101 | Pick earpiece, speaker or Bluetooth headset in the call screen |
+| `temp/gnome-settings-daemon` | 51.1-r100 | The screen stays off when the phone wakes without the user |
+| `extra-repos/systemd/phosh` | 0.59.0-r103 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck, the volume keys as camera shutter, picking earpiece, speaker or Bluetooth headset in the call screen, and a screen that stays off when the phone wakes without the user |
 
 ## Cameras
 
@@ -247,10 +249,11 @@ Measured over one hour with all of this, Bluetooth and Wi-Fi on, no SIM:
 28 mA suspended. In that hour the audio DSP stayed awake for an unknown
 reason, which it did not in shorter tests.
 
-Known problem: after the earpiece or a microphone was used, for example in a
-call, the audio DSP stays awake until the next reboot. The SLIMbus controller
-driver cannot release its channels in the DSP; a patch posted upstream for
-that (not merged) broke the microphones here, so it is not included.
+After the earpiece or a microphone was used, for example in a call, the audio
+DSP used to stay awake until the next reboot: the SLIMbus controller driver
+never removed its channels from the DSP. Kernel r44 removes them when a
+stream stops (see Bluetooth headsets in calls), and the DSP now sleeps
+through suspend after a call's earpiece and microphone were used.
 
 ## Phosh
 
@@ -398,6 +401,38 @@ sudo systemctl enable --now wake-sync.timer
 The window is set with `WAKE_SYNC_WINDOW` (seconds) in the service. The power
 cost has not been measured reliably yet.
 
+### Waking without the user
+
+The phone also wakes from suspend on its own every one to two minutes: the
+modem syncs its file system through `rmtfs`, and each of these requests
+wakes the phone (traced with kprobes on `qrtr_endpoint_post`: a QMI request,
+message 3, from the modem to rmtfs, about 20 to 90 seconds into a suspend).
+That wake is needed, the modem waits for the answer. But then Phosh and
+gnome-settings-daemon both turned the screen on, as they do after every
+resume, and nothing suspended the phone again until GNOME's 15 minutes of
+inactivity had passed: one modem sync turned a suspended phone into one with
+the screen on for a minute and awake for a quarter of an hour.
+
+- `phosh` and `gnome-settings-daemon` no longer turn the screen on after a
+  resume if it was off when the phone suspended. A wake by the user still
+  does: the power key press counts as user activity, and calls and
+  notifications wake the screen themselves.
+- `extras/wake-sync/wake-resuspend.service` runs `wake-sync --resume` after
+  every resume. If the screen is still off after 10 seconds
+  (`WAKE_RESUSPEND_WINDOW`), long enough for ModemManager to fetch an SMS,
+  and no call is in progress, it suspends the phone again. Timer wakes keep
+  their 75 second window.
+
+```sh
+sudo install -m 0755 extras/wake-sync/wake-sync /usr/local/bin/
+sudo install -m 0644 extras/wake-sync/wake-resuspend.service /etc/systemd/system/
+sudo systemctl enable wake-resuspend.service
+```
+
+Tested at the login screen: a modem wake 15 seconds into a suspend left the
+screen off, and the phone suspended again 16 seconds later and stayed
+suspended for the rest of the test (more than 3 minutes).
+
 ## Bluetooth audio
 
 `extras/bluetooth-audio/` (needs PipeWire, see [Calls](#calls)):
@@ -419,11 +454,85 @@ sudo install -o greetd -g greetd -m 0644 extras/bluetooth-audio/greetd-60-no-blu
 systemctl --user restart wireplumber
 ```
 
-Calls cannot use a Bluetooth headset yet. The DSP plays call audio directly
-to the phone's own outputs, and the kernel has no way to pass it to software
-that could forward it over Bluetooth. Also, with the hands-free profile active,
-no audio arrived from the headset's microphone: the phone sent voice packets,
-but none came back.
+### Bluetooth headsets in calls
+
+Calls go to a connected Bluetooth headset, both ways. On this phone the
+Bluetooth chip (WCN3990) does not send call audio over its serial link to
+the CPU: in the hands-free profile no voice packets arrived at all. It
+exchanges call audio with the audio DSP over a second SLIMbus, like on
+Android, and mainline Linux had no support for that path. Three parts
+add it:
+
+- Kernel: the second SLIMbus controller and its DSP ports (SLIMBUS_7), a
+  driver for the WCN3990's SLIMbus audio interface, and the sound card
+  links. The SLIMbus driver computed the wrong register block for a second
+  controller, registered itself twice, and never removed a stream's
+  channels from the DSP, so a stream could not be set up again at another
+  rate until the next boot. Like Qualcomm's own driver, the WCN3990 driver
+  sets up its port once per stream instead of on every start and stop.
+- `alsa-ucm-conf-sdm845`: a "Bluetooth" device in the Voice Call
+  configuration, so PipeWire offers a "Voice Call (Bluetooth)" profile
+  that moves the call audio to the SLIMbus ports. It has the lowest
+  priority, as it only works while the headset's call link is up. It
+  shares its PCMs with the earpiece, so when switching it disconnects the
+  PCMs from the old ports before connecting them to the new ones. In the
+  other order a PCM that PipeWire keeps open stays attached to the
+  Bluetooth ports after leaving the profile, and the headset was silent
+  after switching back to it (the phone's own microphone failed as well).
+  The call's voice routes still switch new-before-old: without any voice
+  port the DSP drops the call audio.
+- `extras/bluetooth-audio/bt-call-audio`: a user service that, while a
+  headset is connected, switches the headset to its hands-free profile
+  when an outgoing call starts dialing or a call is answered, keeps the
+  headset's call link open (the chip only answers on the SLIMbus while it
+  is up), and then selects the Bluetooth call profile. When the call ends,
+  the headset goes back to its previous profile. The speaker button still
+  works: on moves the call to the loudspeaker, off back to the headset.
+  Profiles are set without saving them, so WirePlumber never restores the
+  Bluetooth call profile on its own. It also offers the call's output on the
+  session bus (`org.postmarketos.CallAudioOutput`) for the call screen.
+  It takes the headset only while ModemManager reports a call, reopens the
+  headset link if PipeWire drops it during the call (up to three times,
+  then the call stays on the earpiece), and switches the sound card back
+  to HiFi when a call profile is left on without a call (callaudiod's own
+  switch at hang-up sometimes fails).
+- `calls` and `phosh`: their call screens (both use a copy of libcall-ui)
+  replace the speaker button with an output button while a headset is
+  connected. It shows the current output and opens a menu with Earpiece,
+  Speaker and the headset's name. A chosen earpiece stays for the rest of
+  the call; the next call starts on the headset again. Without the helper
+  or a headset, the speaker button stays as before.
+
+```sh
+sudo install -m 0755 extras/bluetooth-audio/bt-call-audio /usr/local/bin/
+sudo install -m 0644 extras/bluetooth-audio/bt-call-audio.service /etc/systemd/user/
+systemctl --user enable --now bt-call-audio
+```
+
+Incoming calls ring on the phone; the audio moves to the headset when the
+call is answered.
+
+During a call the output can be switched between the headset, the
+earpiece and the speaker; a test call with 10 switches had sound on every
+output.
+
+Calls use narrowband audio (CVSD, 8 kHz) by default. Wideband (mSBC,
+16 kHz) is opt-in. The controller has to encode mSBC itself, because
+the audio reaches it as plain samples over the SLIMbus, while PipeWire
+asks for a link that carries its own mSBC data. A kernel parameter turns
+such links into links the controller encodes, and the helper then picks
+the mSBC profile and switches the SLIMbus to 16 kHz:
+
+```sh
+echo 'options bluetooth msbc_offload_path=0' | sudo tee /etc/modprobe.d/bt-msbc.conf
+systemctl --user edit bt-call-audio   # add: [Service] Environment=BT_CALL_WIDEBAND=1
+```
+
+Checked by ear with a 6 kHz test tone (`tools/bt-sco-slimbus/wbtest.sh` in
+the development tree): narrowband cannot carry it and it stays silent, over
+mSBC it is audible, and a 440 Hz tone sounds clearer. Real calls on
+the headset have wideband sound too; it stays opt-in until it has seen
+more use.
 
 ## Building
 
@@ -434,6 +543,8 @@ over the same folder in your pmaports checkout, then build it:
 pmbootstrap build linux-postmarketos-qcom-sdm845
 pmbootstrap build --arch aarch64 libcamera
 pmbootstrap build --arch aarch64 snapshot
+pmbootstrap build --arch aarch64 calls
+pmbootstrap build --arch aarch64 gnome-settings-daemon
 pmbootstrap build --arch aarch64 phosh
 pmbootstrap build --arch aarch64 alsa-ucm-conf-sdm845
 ```

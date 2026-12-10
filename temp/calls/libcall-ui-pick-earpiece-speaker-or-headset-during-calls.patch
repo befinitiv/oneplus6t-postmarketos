@@ -1,0 +1,266 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] libcall-ui: pick earpiece, speaker or headset during calls
+
+A call audio router on the session bus (org.postmarketos.CallAudioOutput,
+offered by the OnePlus 6T port's bt-call-audio helper) can move a call to
+a Bluetooth headset. While it offers one, replace the speaker toggle with
+a menu button that shows the current output and lets you pick earpiece,
+speaker or the headset. Without a router, or without a headset, the
+speaker toggle stays as it was; with a router it now also follows output
+changes made elsewhere.
+---
+--- a/subprojects/libcall-ui/src/cui-call-display.c
++++ b/subprojects/libcall-ui/src/cui-call-display.c
+@@ -75,6 +75,16 @@
+ 
+   gboolean                needs_cam_reset; /* cam = Call Audio Mode */
+   gboolean                update_status_time;
++
++  /* audio output menu */
++  GDBusProxy             *ao_proxy;
++  GCancellable           *ao_cancel;
++  GSimpleActionGroup     *ao_actions;
++  GMenu                  *ao_menu;
++  GtkWidget              *ao_button;
++  GtkImage               *ao_image;
++  GtkLabel               *ao_label;
++  char                   *ao_label_text;
+ };
+ 
+ G_DEFINE_TYPE (CuiCallDisplay, cui_call_display, ADW_TYPE_BIN);
+@@ -155,6 +165,211 @@
+ }
+ 
+ 
++
++/*
++ * Audio output menu: a call audio router on the session bus (e.g. the
++ * bt-call-audio helper of the OnePlus 6T port) can offer more outputs than
++ * earpiece and speaker. While it offers a Bluetooth headset, the speaker
++ * toggle is replaced by a menu button to pick earpiece, speaker or headset.
++ */
++#define AO_BUS_NAME  "org.postmarketos.CallAudioOutput"
++#define AO_PATH      "/org/postmarketos/CallAudioOutput"
++
++static const char *
++ao_icon_name (const char *output)
++{
++  if (g_strcmp0 (output, "speaker") == 0)
++    return "audio-speakers-symbolic";
++  if (g_strcmp0 (output, "bluetooth") == 0)
++    return "audio-headset-symbolic";
++  return "call-start-symbolic";
++}
++
++
++static char *
++ao_get_string (GDBusProxy *proxy, const char *prop)
++{
++  g_autoptr (GVariant) v = g_dbus_proxy_get_cached_property (proxy, prop);
++
++  if (!v || !g_variant_is_of_type (v, G_VARIANT_TYPE_STRING))
++    return g_strdup ("");
++  return g_variant_dup_string (v, NULL);
++}
++
++
++static void
++ao_update (CuiCallDisplay *self)
++{
++  g_autofree char *owner = NULL;
++  g_autofree char *output = NULL;
++  g_autofree char *name = NULL;
++  g_autoptr (GVariant) outputs = NULL;
++  g_autofree const char **outs = NULL;
++  gboolean headset = FALSE;
++
++  if (self->ao_proxy)
++    owner = g_dbus_proxy_get_name_owner (self->ao_proxy);
++
++  if (owner) {
++    output = ao_get_string (self->ao_proxy, "Output");
++    name = ao_get_string (self->ao_proxy, "HeadsetName");
++    outputs = g_dbus_proxy_get_cached_property (self->ao_proxy, "Outputs");
++    if (outputs && g_variant_is_of_type (outputs, G_VARIANT_TYPE_STRING_ARRAY)) {
++      outs = g_variant_get_strv (outputs, NULL);
++      headset = g_strv_contains (outs, "bluetooth");
++    }
++  }
++
++  gtk_widget_set_visible (GTK_WIDGET (self->speaker), !headset);
++  gtk_widget_set_visible (self->ao_button, headset);
++
++  if (headset) {
++    GAction *action = g_action_map_lookup_action (G_ACTION_MAP (self->ao_actions), "output");
++
++    g_menu_remove_all (self->ao_menu);
++    g_menu_append (self->ao_menu, _("Earpiece"), "ao.output::earpiece");
++    g_menu_append (self->ao_menu, _("Speaker"), "ao.output::speaker");
++    g_menu_append (self->ao_menu, IS_NULL_OR_EMPTY (name) ? _("Headset") : name,
++                   "ao.output::bluetooth");
++    if (!IS_NULL_OR_EMPTY (output))
++      g_simple_action_set_state (G_SIMPLE_ACTION (action), g_variant_new_string (output));
++    if (self->ao_label)
++      gtk_label_set_label (self->ao_label,
++                           g_strcmp0 (output, "speaker") == 0 ? _("Speaker") :
++                           g_strcmp0 (output, "bluetooth") == 0 ? _("Headset") :
++                           g_strcmp0 (output, "earpiece") == 0 ? _("Earpiece") :
++                           _("Audio"));
++    gtk_image_set_from_icon_name (self->ao_image, ao_icon_name (output)
++#if !GTK_CHECK_VERSION (4, 0, 0)
++                                  , GTK_ICON_SIZE_BUTTON
++#endif
++                                  );
++  } else if (self->ao_label) {
++    gtk_label_set_label (self->ao_label, self->ao_label_text);
++  }
++
++  if (!headset && owner && !IS_NULL_OR_EMPTY (output)) {
++    /* keep the speaker toggle right when the output changes elsewhere */
++    g_signal_handlers_block_by_func (self->speaker, speaker_toggled_cb, self);
++    gtk_toggle_button_set_active (self->speaker, g_strcmp0 (output, "speaker") == 0);
++    g_signal_handlers_unblock_by_func (self->speaker, speaker_toggled_cb, self);
++  }
++}
++
++
++static void
++on_ao_select_finished (GObject *source, GAsyncResult *res, gpointer data)
++{
++  g_autoptr (GError) err = NULL;
++  g_autoptr (GVariant) ret = g_dbus_proxy_call_finish (G_DBUS_PROXY (source), res, &err);
++
++  if (!ret)
++    g_warning ("Failed to select the audio output: %s", err->message);
++}
++
++
++static void
++on_ao_output_change_state (GSimpleAction *action, GVariant *value, gpointer data)
++{
++  CuiCallDisplay *self = CUI_CALL_DISPLAY (data);
++
++  /* the state follows the router's Output property once it switched */
++  g_dbus_proxy_call (self->ao_proxy, "SelectOutput",
++                     g_variant_new ("(s)", g_variant_get_string (value, NULL)),
++                     G_DBUS_CALL_FLAGS_NONE, -1, NULL, on_ao_select_finished, NULL);
++}
++
++
++static void
++on_ao_proxy_ready (GObject *source, GAsyncResult *res, gpointer data)
++{
++  g_autoptr (GError) err = NULL;
++  GDBusProxy *proxy = g_dbus_proxy_new_for_bus_finish (res, &err);
++  CuiCallDisplay *self;
++
++  if (!proxy) {
++    if (!g_error_matches (err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++      g_debug ("No call audio output router: %s", err->message);
++    return;
++  }
++
++  self = CUI_CALL_DISPLAY (data);
++  self->ao_proxy = proxy;
++  g_signal_connect_object (proxy, "g-properties-changed",
++                           G_CALLBACK (ao_update), self, G_CONNECT_SWAPPED);
++  g_signal_connect_object (proxy, "notify::g-name-owner",
++                           G_CALLBACK (ao_update), self, G_CONNECT_SWAPPED);
++  ao_update (self);
++}
++
++
++static void
++ao_init (CuiCallDisplay *self)
++{
++  GtkWidget *grid = gtk_widget_get_parent (GTK_WIDGET (self->speaker));
++  int column = 0, row = 0;
++  g_autoptr (GSimpleAction) action = NULL;
++
++  self->ao_menu = g_menu_new ();
++  self->ao_actions = g_simple_action_group_new ();
++  action = g_simple_action_new_stateful ("output", G_VARIANT_TYPE_STRING,
++                                         g_variant_new_string ("earpiece"));
++  g_signal_connect (action, "change-state", G_CALLBACK (on_ao_output_change_state), self);
++  g_action_map_add_action (G_ACTION_MAP (self->ao_actions), G_ACTION (action));
++  gtk_widget_insert_action_group (GTK_WIDGET (self), "ao", G_ACTION_GROUP (self->ao_actions));
++
++  self->ao_button = gtk_menu_button_new ();
++  self->ao_image = GTK_IMAGE (gtk_image_new_from_icon_name (ao_icon_name (NULL)
++#if !GTK_CHECK_VERSION (4, 0, 0)
++                                                            , GTK_ICON_SIZE_BUTTON
++#endif
++                                                            ));
++  gtk_image_set_pixel_size (self->ao_image, 32);
++  gtk_widget_set_vexpand (GTK_WIDGET (self->ao_image), TRUE);
++  gtk_menu_button_set_menu_model (GTK_MENU_BUTTON (self->ao_button), G_MENU_MODEL (self->ao_menu));
++  gtk_widget_set_size_request (self->ao_button, 72, 72);
++  gtk_widget_set_halign (self->ao_button, GTK_ALIGN_CENTER);
++  gtk_widget_set_valign (self->ao_button, GTK_ALIGN_START);
++  gtk_widget_set_tooltip_text (self->ao_button, _("Audio output"));
++#if GTK_CHECK_VERSION (4, 0, 0)
++  gtk_menu_button_set_child (GTK_MENU_BUTTON (self->ao_button), GTK_WIDGET (self->ao_image));
++  gtk_widget_add_css_class (self->ao_button, "circular");
++  gtk_grid_query_child (GTK_GRID (grid), GTK_WIDGET (self->speaker), &column, &row, NULL, NULL);
++#else
++  {
++    GtkWidget *child = gtk_bin_get_child (GTK_BIN (self->ao_button));
++
++    if (child)
++      gtk_container_remove (GTK_CONTAINER (self->ao_button), child);
++    gtk_container_add (GTK_CONTAINER (self->ao_button), GTK_WIDGET (self->ao_image));
++    gtk_widget_show (GTK_WIDGET (self->ao_image));
++    /* shown only while a headset is offered, not by gtk_widget_show_all () */
++    gtk_widget_set_no_show_all (self->ao_button, TRUE);
++    gtk_style_context_add_class (gtk_widget_get_style_context (self->ao_button), "circular");
++    gtk_container_child_get (GTK_CONTAINER (grid), GTK_WIDGET (self->speaker),
++                             "left-attach", &column, "top-attach", &row, NULL);
++  }
++#endif
++  gtk_widget_set_visible (self->ao_button, FALSE);
++  gtk_grid_attach (GTK_GRID (grid), self->ao_button, column, row, 1, 1);
++
++  /* the caption below the button names the current output */
++  {
++    GtkWidget *label = gtk_grid_get_child_at (GTK_GRID (grid), column, row + 1);
++
++    if (GTK_IS_LABEL (label)) {
++      self->ao_label = GTK_LABEL (label);
++      self->ao_label_text = g_strdup (gtk_label_get_label (self->ao_label));
++    }
++  }
++
++  self->ao_cancel = g_cancellable_new ();
++  g_dbus_proxy_new_for_bus (G_BUS_TYPE_SESSION,
++                            G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START,
++                            NULL, AO_BUS_NAME, AO_PATH, AO_BUS_NAME,
++                            self->ao_cancel, on_ao_proxy_ready, self);
++}
++
+ static void
+ add_call_clicked_cb (GtkButton      *button,
+                      CuiCallDisplay *self)
+@@ -474,6 +689,14 @@
+ {
+   CuiCallDisplay *self = CUI_CALL_DISPLAY (object);
+ 
++  g_cancellable_cancel (self->ao_cancel);
++  g_clear_object (&self->ao_cancel);
++  g_clear_object (&self->ao_proxy);
++  g_clear_object (&self->ao_actions);
++  g_clear_object (&self->ao_menu);
++  g_clear_pointer (&self->ao_label_text, g_free);
++  self->ao_label = NULL;
++
+   GtkWidget *overlay = GTK_WIDGET (self->overlay);
+ 
+   g_clear_pointer (&overlay, gtk_widget_unparent);
+@@ -565,6 +788,8 @@
+     gtk_widget_set_sensitive (GTK_WIDGET (self->speaker), FALSE);
+     gtk_widget_set_sensitive (GTK_WIDGET (self->mute), FALSE);
+   }
++
++  ao_init (self);
+ }
+ 
+ /**
