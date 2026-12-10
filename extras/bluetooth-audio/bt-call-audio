@@ -9,9 +9,10 @@
 # callaudiod selects "Voice Call (Earpiece, Mic)" once a call is answered. When
 # a Bluetooth headset is connected, this daemon instead (already when an
 # outgoing call starts dialing, so the ringback is heard in the headset):
-#   1. switches the headset to HFP: CVSD (8 kHz), or with BT_CALL_WIDEBAND=1
-#      and the kernel's bluetooth.msbc_offload_path set, mSBC (16 kHz,
-#      encoded by the Bluetooth controller), and sets the SLIMbus rate to match,
+#   1. switches the headset to HFP: mSBC (16 kHz, encoded by the Bluetooth
+#      controller) when the headset supports it and the kernel's
+#      bluetooth.msbc_offload_path is set, otherwise CVSD (8 kHz); set
+#      BT_CALL_WIDEBAND=0 to always use CVSD. It sets the SLIMbus rate to match,
 #   2. holds the SCO link open with a capture stream on the headset source
 #      (the stream itself receives nothing; audio flows over SLIMbus),
 #   3. switches the sound card to "Voice Call (Bluetooth)", which moves the
@@ -46,7 +47,7 @@ EARPIECE_PROFILE = "Voice Call (Earpiece, Mic)"
 SPEAKER_PROFILE = "Voice Call (Mic, Speaker)"
 HFP_PROFILES = ("headset-head-unit-cvsd", "headset-head-unit")
 ENV = dict(os.environ, LC_ALL="C")
-WIDEBAND = os.environ.get("BT_CALL_WIDEBAND") == "1"
+WIDEBAND = os.environ.get("BT_CALL_WIDEBAND", "1") != "0"
 MSBC_PARAM = "/sys/module/bluetooth/parameters/msbc_offload_path"
 
 # MMCallState: dialing, ringing-out, active, held

@@ -506,8 +506,11 @@ add it:
 ```sh
 sudo install -m 0755 extras/bluetooth-audio/bt-call-audio /usr/local/bin/
 sudo install -m 0644 extras/bluetooth-audio/bt-call-audio.service /etc/systemd/user/
+sudo install -m 0644 extras/bluetooth-audio/bt-msbc.conf /etc/modprobe.d/
 systemctl --user enable --now bt-call-audio
 ```
+
+The modprobe setting takes effect at the next boot.
 
 Incoming calls ring on the phone; the audio moves to the headset when the
 call is answered.
@@ -516,23 +519,23 @@ During a call the output can be switched between the headset, the
 earpiece and the speaker; a test call with 10 switches had sound on every
 output.
 
-Calls use narrowband audio (CVSD, 8 kHz) by default. Wideband (mSBC,
-16 kHz) is opt-in. The controller has to encode mSBC itself, because
-the audio reaches it as plain samples over the SLIMbus, while PipeWire
-asks for a link that carries its own mSBC data. A kernel parameter turns
-such links into links the controller encodes, and the helper then picks
-the mSBC profile and switches the SLIMbus to 16 kHz:
+Calls use wideband audio (mSBC, 16 kHz) when the headset supports it,
+otherwise narrowband (CVSD, 8 kHz). The controller has to encode mSBC
+itself, because the audio reaches it as plain samples over the SLIMbus,
+while PipeWire asks for a link that carries its own mSBC data. The kernel
+parameter in `bt-msbc.conf` turns such links into links the controller
+encodes; without it the helper falls back to narrowband. To always use
+narrowband:
 
 ```sh
-echo 'options bluetooth msbc_offload_path=0' | sudo tee /etc/modprobe.d/bt-msbc.conf
-systemctl --user edit bt-call-audio   # add: [Service] Environment=BT_CALL_WIDEBAND=1
+systemctl --user edit bt-call-audio   # add: [Service] Environment=BT_CALL_WIDEBAND=0
 ```
 
 Checked by ear with a 6 kHz test tone (`tools/bt-sco-slimbus/wbtest.sh` in
 the development tree): narrowband cannot carry it and it stays silent, over
-mSBC it is audible, and a 440 Hz tone sounds clearer. Real calls on
-the headset have wideband sound too; it stays opt-in until it has seen
-more use.
+mSBC it is audible, and a 440 Hz tone sounds clearer. A real call over
+mSBC had sound on the headset after every switch between headset,
+earpiece and speaker.
 
 ## Building
 
