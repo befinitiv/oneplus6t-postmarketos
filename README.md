@@ -496,6 +496,10 @@ add it:
   then the call stays on the earpiece), and switches the sound card back
   to HiFi when a call profile is left on without a call (callaudiod's own
   switch at hang-up sometimes fails).
+  The call audio bypasses PipeWire, so the volume keys, which change the
+  sound card's Bluetooth call sink, would do nothing: the helper passes
+  that volume on to the headset's sink, which PipeWire sends to the
+  headset, and the headset's own buttons back to the phone.
 - `calls` and `phosh`: their call screens (both use a copy of libcall-ui)
   replace the speaker button with an output button while a headset is
   connected. It shows the current output and opens a menu with Earpiece,

@@ -86,6 +86,21 @@ def pactl_json(*args):
         return []
 
 
+def sink_volumes():
+    """Volume in percent of every sink, by name."""
+    vols = {}
+    for snk in pactl_json("list", "sinks"):
+        try:
+            vols[snk["name"]] = int(next(iter(snk["volume"].values()))["value_percent"].rstrip("%"))
+        except (KeyError, StopIteration, ValueError, AttributeError):
+            pass
+    return vols
+
+
+def set_sink_volume(name, percent):
+    pactl("set-sink-volume", name, "%d%%" % percent, check=False)
+
+
 def set_profile(card, profile):
     """Select a card profile without WirePlumber saving it (pactl would save
     it, and WirePlumber would restore e.g. the Bluetooth call profile after
@@ -223,6 +238,7 @@ class Daemon:
         self.relinks = 0        # link reopened this call
         self.idle = 0           # checks that found the headset source not running
         self.stray = None       # since when a call profile is on without a call
+        self.vsync = None       # (call sink, headset sink) volumes last synced
         self.switching = False  # we selected the Bluetooth profile ourselves
         self.early = False      # took the call before callaudiod switched
         self.earpiece = False   # earpiece chosen by hand for this call
@@ -319,6 +335,34 @@ class Daemon:
         self.release(restore_alsa=True)
         self.early = self.switching = False
 
+    def sync_volume(self):
+        """The call audio bypasses PipeWire, so the volume keys (which change
+        the default sink, the sound card's Bluetooth call sink) do nothing.
+        Mirror that sink's volume to the headset's sink, which PipeWire passes
+        to the headset (+VGS), and the headset's own buttons (AT+VGS) back, so
+        the volume shown on the phone matches."""
+        vols = sink_volumes()
+        call = next((n for n in vols if n.startswith("alsa_output.") and "Bluetooth" in n), None)
+        tag = (self.bt_name or "").split(".", 1)[-1]
+        head = next((n for n in vols if n.startswith("bluez_output.") and tag and tag in n), None)
+        if not call or not head:
+            return
+        a, b = vols[call], vols[head]
+        if self.vsync is None:
+            # new link: show the headset's volume on the phone
+            if a != b:
+                set_sink_volume(call, b)
+            self.vsync = (b, b)
+            return
+        la, lb = self.vsync
+        if a != la:
+            log("call volume %d%% -> headset" % a)
+            set_sink_volume(head, a)
+            self.vsync = (a, a)
+        elif b != lb:
+            set_sink_volume(call, b)
+            self.vsync = (b, b)
+
     def release(self, restore_alsa):
         if self.holder:
             self.holder.terminate()
@@ -332,6 +376,7 @@ class Daemon:
         if restore_alsa:
             set_profile(ALSA_CARD, EARPIECE_PROFILE)
         self.bt_name = None
+        self.vsync = None
         log("headset released")
 
     def update(self):
@@ -431,6 +476,8 @@ class Daemon:
             elif prof == BT_PROFILE:
                 self.switching = False
                 self.check_holder()
+                if self.holder:
+                    self.sync_volume()
             elif prof == SPEAKER_PROFILE:
                 log("speaker selected, releasing the headset")
                 self.release(restore_alsa=False)
@@ -506,7 +553,7 @@ class Daemon:
 
         threading.Thread(target=feed, daemon=True, args=(
             ["pactl", "subscribe"],
-            lambda l: "on card" in l or "on server" in l)).start()
+            lambda l: "on card" in l or "on server" in l or "on sink " in l)).start()
         threading.Thread(target=feed, daemon=True, args=(
             ["gdbus", "monitor", "--system", "--dest", "org.freedesktop.ModemManager1"],
             lambda l: "Call" in l or "StateChanged" in l)).start()
