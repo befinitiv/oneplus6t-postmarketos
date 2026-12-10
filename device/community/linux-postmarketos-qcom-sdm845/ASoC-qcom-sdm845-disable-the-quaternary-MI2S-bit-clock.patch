@@ -1,0 +1,31 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ASoC: qcom: sdm845: disable the quaternary MI2S bit clock
+
+sdm845_snd_startup() enables the quaternary MI2S bit clock, but
+sdm845_snd_shutdown() did nothing for QUATERNARY_MI2S_RX, so the clock
+stayed enabled in the ADSP after the first playback. With it, the ADSP
+never went to sleep again, and the SoC could not reach its sleep states.
+Disable the clock in shutdown, as for the other MI2S and TDM interfaces.
+
+---
+--- a/sound/soc/qcom/sdm845.c
++++ b/sound/soc/qcom/sdm845.c
+@@ -477,8 +477,17 @@
+ 				0, SNDRV_PCM_STREAM_PLAYBACK);
+ 		}
+ 		break;
+-	case SLIMBUS_0_RX...SLIMBUS_6_TX:
+ 	case QUATERNARY_MI2S_RX:
++		/*
++		 * Startup enables the bit clock for each stream, so disable
++		 * it here: left enabled, the ADSP never goes to sleep.
++		 */
++		snd_soc_dai_set_sysclk(cpu_dai,
++			Q6AFE_LPASS_CLK_ID_QUAD_MI2S_IBIT,
++			0, SNDRV_PCM_STREAM_PLAYBACK);
++		break;
++
++	case SLIMBUS_0_RX...SLIMBUS_6_TX:
+ 		break;
+ 
+ 	default:

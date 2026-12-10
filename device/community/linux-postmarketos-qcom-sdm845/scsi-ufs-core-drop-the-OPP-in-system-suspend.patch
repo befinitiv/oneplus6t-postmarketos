@@ -1,0 +1,57 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] scsi: ufs: core: drop the OPP in system suspend
+
+With an OPP table (use_pm_opp), the OPP votes a performance state in the
+controller's power domain. Runtime suspend drops it through genpd, but
+system suspend of a runtime active controller only turned the clocks
+off and kept the vote. On SDM845 this left the CX rail at LOW_SVS
+through system suspend, so the SoC never reached CX collapse or AOSS
+sleep.
+
+Drop the OPP after ufshcd_suspend() in system suspend, and set it again
+at the current scaling frequency before ufshcd_resume().
+
+---
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -10648,6 +10648,23 @@
+ 		goto out;
+ 
+ 	ret = ufshcd_suspend(hba);
++	if (ret)
++		goto out;
++
++	/*
++	 * Runtime suspend drops the performance state that the OPP votes
++	 * for in the power domain, but system suspend keeps it, so the CX
++	 * rail could not collapse. Drop the OPP here, and set it again in
++	 * resume.
++	 */
++	if (hba->use_pm_opp) {
++		ret = dev_pm_opp_set_rate(hba->dev, 0);
++		if (ret) {
++			dev_err(hba->dev, "%s: failed to drop OPP: %d\n",
++				__func__, ret);
++			ufshcd_resume(hba);
++		}
++	}
+ out:
+ 	trace_ufshcd_system_suspend(hba, ret,
+ 		ktime_to_us(ktime_sub(ktime_get(), start)),
+@@ -10674,6 +10691,16 @@
+ 	if (pm_runtime_suspended(hba->dev))
+ 		goto out;
+ 
++	if (hba->use_pm_opp) {
++		ret = ufshcd_opp_set_rate(hba, hba->clk_scaling.target_freq ?:
++					  ULONG_MAX);
++		if (ret) {
++			dev_err(hba->dev, "%s: failed to set OPP: %d\n",
++				__func__, ret);
++			goto out;
++		}
++	}
++
+ 	ret = ufshcd_resume(hba);
+ 
+ out:

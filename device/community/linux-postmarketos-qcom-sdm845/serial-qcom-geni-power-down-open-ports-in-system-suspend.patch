@@ -1,0 +1,82 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] serial: qcom-geni: power down open ports in system suspend
+
+uart_suspend_port() powers a port down through qcom_geni_serial_pm(),
+which drops a runtime PM reference with pm_runtime_put_sync(). During
+system suspend the PM core holds a runtime PM reference on every device,
+so this never suspends the device, and an open port stayed powered:
+its serial engine clock, OPP and interconnect votes stayed on through
+suspend.
+
+A serdev port such as the Bluetooth UART on SDM845 is always open, so
+its clock kept GPLL0 and with it the XO enabled, and the SoC never
+reached its deep sleep states (AOSS sleep and CX collapse) while
+Bluetooth was on.
+
+Power the port's resources down in system suspend when
+uart_suspend_port() went through with it, and back up in resume before
+uart_resume_port().
+
+---
+--- a/drivers/tty/serial/qcom_geni_serial.c
++++ b/drivers/tty/serial/qcom_geni_serial.c
+@@ -144,6 +144,7 @@
+ 	unsigned int tx_remaining;
+ 	unsigned int tx_queued;
+ 	int wakeup_irq;
++	bool sys_powered_off;
+ 	bool rx_tx_swap;
+ 	bool cts_rts_swap;
+ 	bool manual_flow;
+@@ -1965,6 +1966,7 @@
+ 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
+ 	struct uart_port *uport = &port->uport;
+ 	struct qcom_geni_private_data *private_data = uport->private_data;
++	int ret;
+ 
+ 	/*
+ 	 * This is done so we can hit the lowest possible state in suspend
+@@ -1974,7 +1976,28 @@
+ 		geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ACTIVE_ONLY);
+ 		geni_icc_set_bw(&port->se);
+ 	}
+-	return uart_suspend_port(private_data->drv, uport);
++
++	ret = uart_suspend_port(private_data->drv, uport);
++	if (ret)
++		return ret;
++
++	/*
++	 * uart_suspend_port() powers an open port down through runtime PM,
++	 * but the PM core holds a runtime PM reference during system
++	 * suspend, so the port stayed powered, and its clock kept the XO
++	 * on. This happens for a serdev port such as Bluetooth, which stays
++	 * open. Power the port down here, and back up in resume.
++	 */
++	if (uport->suspended && !uart_console(uport) &&
++	    !pm_runtime_status_suspended(dev) &&
++	    port->dev_data->power_state) {
++		ret = port->dev_data->power_state(uport, false);
++		if (ret)
++			return ret;
++		port->sys_powered_off = true;
++	}
++
++	return 0;
+ }
+ 
+ static int qcom_geni_serial_resume(struct device *dev)
+@@ -1984,6 +2007,13 @@
+ 	struct uart_port *uport = &port->uport;
+ 	struct qcom_geni_private_data *private_data = uport->private_data;
+ 
++	if (port->sys_powered_off) {
++		port->sys_powered_off = false;
++		ret = port->dev_data->power_state(uport, true);
++		if (ret)
++			return ret;
++	}
++
+ 	ret = uart_resume_port(private_data->drv, uport);
+ 	if (uart_console(uport)) {
+ 		geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ALWAYS);

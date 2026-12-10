@@ -1,0 +1,39 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ASoC: codecs: wcd934x: always release the external clock
+
+__wcd934x_cdc_mclk_enable() takes a reference to the external clock for
+each enable, but its disable path returned early while the soundwire
+clock was enabled, without dropping that reference. When an audio path
+stopped while soundwire was active, one reference leaked, and the clock
+(ln_bb_clk2 on SDM845) stayed enabled forever, so the XO never shut down
+in system suspend.
+
+The bias and system clock are already counted by sysclk_users, and the
+soundwire clock holds its own reference through the same function, so
+the check is not needed. Remove it and always release the reference.
+
+---
+--- a/sound/soc/codecs/wcd934x.c
++++ b/sound/soc/codecs/wcd934x.c
+@@ -1360,15 +1360,12 @@
+ 		}
+ 		ret = wcd934x_enable_ana_bias_and_sysclk(wcd);
+ 	} else {
+-		int val;
+-
+-		regmap_read(wcd->regmap, WCD934X_CDC_CLK_RST_CTRL_SWR_CONTROL,
+-			    &val);
+-
+-		/* Don't disable clock if soundwire using it.*/
+-		if (val & WCD934X_CDC_SWR_CLK_EN_MASK)
+-			return 0;
+-
++		/*
++		 * The bias and the system clock are counted, so they stay on
++		 * while soundwire uses them. Always drop this user's
++		 * reference to the external clock: skipping it leaked the
++		 * clock, which kept the XO on in system suspend.
++		 */
+ 		wcd934x_disable_ana_bias_and_syclk(wcd);
+ 		clk_disable_unprepare(wcd->extclk);
+ 	}
