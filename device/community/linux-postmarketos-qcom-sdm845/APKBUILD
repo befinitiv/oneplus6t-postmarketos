@@ -5,7 +5,7 @@ maintainer="Casey Connolly <kcxt@postmarketos.org>"
 _flavor="postmarketos-qcom-sdm845"
 pkgname=linux-$_flavor
 pkgver=7.1_rc1
-pkgrel=25
+pkgrel=29
 pkgdesc="Mainline Kernel fork for SDM845 devices"
 arch="aarch64"
 _carch="arm64"
@@ -69,6 +69,10 @@ source="
 	ASoC-qcom-q6voice-move-a-running-call-to-new-ports.patch
 	media-imx519-retry-the-chip-id-read.patch
 	net-qrtr-wake-only-for-user-space-messages.patch
+	ASoC-qcom-sdm845-disable-the-quaternary-MI2S-bit-clock.patch
+	ASoC-codecs-wcd934x-always-release-the-external-clock.patch
+	serial-qcom-geni-power-down-open-ports-in-system-suspend.patch
+	scsi-ufs-core-drop-the-OPP-in-system-suspend.patch
 "
 builddir="$srcdir/linux-$_tag"
 
@@ -146,4 +150,8 @@ c358255d860ccb73d84d9807a353e306c74fd6aa15f9459f76c2231815d0c3bc61e13f136fe34e2a
 1f9a4db7ba01db0595c75137acaa68673452aa632fd2357c67febcac0265c4bcaf07e75d6d817068bda71ed0f6aff745365f3c47f86f4e87e9c4b2020f34c0aa  ASoC-qcom-q6voice-move-a-running-call-to-new-ports.patch
 035446bde27048c592fd1123f58b4b587880d0c8a0847064ba592efef811c074a83b136a018280c715dc6c7fd270a1984edd79860826e13b25c7083c9e399a10  media-imx519-retry-the-chip-id-read.patch
 28f18f5fbc8428b67b9e90a42d3751fcbd740eeba52ba0bba24bd52763e22c10c1dcca576ca18e06181c5faaf3b3181a77e3eae5be0e82393211c1b4ff1b5706  net-qrtr-wake-only-for-user-space-messages.patch
+eaa633ff6b26393667643b0bb14649b9712078828d7b6830e94c0e10e80ed17b58c71e6daeefdb8f6dfffa20825796afbf297c56b120da4395ca896ae3f3adac  ASoC-qcom-sdm845-disable-the-quaternary-MI2S-bit-clock.patch
+1be8e532a1bd3190ae651aec3aa0da8ce599f7a467a54824e58578b46827be916e2b578dcc27b814ccfcad9d12fbe91ab6b94d2e79c67b361e15d92f2e9c3676  ASoC-codecs-wcd934x-always-release-the-external-clock.patch
+8a1bff54d951e964a359ba3a99dca108de9d94d2c9ee5465a8984e87351304b6a0c682e8c625dadf72f073aee6f4ad340c99fe784eb5cd67a34a6051978210ad  serial-qcom-geni-power-down-open-ports-in-system-suspend.patch
+b52312e68d39e576b781b06e76234a9e40825526f6a122d377e6b010ea2bc43aeef98c4c32a23f6c9e1d38d72725f26fb46894e8246721fdad4de791ea5b17f9  scsi-ufs-core-drop-the-OPP-in-system-suspend.patch
 "

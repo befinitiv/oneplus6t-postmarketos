@@ -12,7 +12,7 @@ official postmarketOS project and has not been reviewed upstream.
 
 | Recipe | Version | What it changes |
 |---|---|---|
-| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r25 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls, cameras missing after some boots and calls and SMS waking the phone |
+| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r29 | Kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls, cameras missing after some boots, calls and SMS waking the phone, and votes that kept the SoC out of its sleep states |
 | `device/community/alsa-ucm-conf-sdm845` | 3-r1 | The loudspeaker as a call output |
 | `temp/libcamera` | 99990.7.2-r22 | Autofocus and image quality in the software ISP, tuning files, and focus motors that are only powered while a camera streams |
 | `temp/snapshot` | 51.0-r103 | Snapshot camera app that uses the full field of view, follows rotation, records smoothly, takes pictures with the volume keys and opens captures in the image viewer |
@@ -204,6 +204,36 @@ suspend the DDR sleep vote is now 0, but the SoC still never reaches its
 deepest sleep states (the `aosd` and `cxsd` counters in
 `/sys/kernel/debug/qcom_stats` stay at 0), so suspend saves little over
 staying awake.
+
+### Deep sleep
+
+To reach these states, every processor in the SoC has to sleep, and nothing
+may hold the main oscillator (XO) or the CX voltage rail in suspend. Kernel
+r26 to r29 remove four votes that held them:
+
+- The audio DSP never slept again after the first sound. The machine driver
+  switched the speaker interface's (quaternary MI2S) bit clock on for each
+  stream but never off. It now switches it off when the stream stops.
+- The audio codec (WCD9340) skipped releasing its reference to its external
+  clock when an audio path stopped while its SoundWire clock was on, so the
+  clock (`ln_bb_clk2`, fed by the XO) stayed on after the first use.
+- The Bluetooth UART is always open, and the serial driver could not power an
+  open port down in system suspend: it does that through runtime PM, which
+  the PM core blocks during system suspend. Its clock kept the XO on whenever
+  Bluetooth was on. The driver now powers the port down itself.
+- The UFS storage controller kept its operating point in system suspend,
+  which held CX at LOW_SVS; only runtime suspend dropped it. It now drops it
+  in system suspend too, and CX goes down to retention.
+
+With these, all four DSPs sleep through suspend, and RPMh traces show the XO,
+DDR and interconnect sleep votes at 0. The `aosd` and `cxsd` counters still
+stay at 0, also with Bluetooth, Wi-Fi and the SIM out, so something else
+still blocks the deepest states.
+
+Known problem: after the earpiece or a microphone was used, for example in a
+call, the audio DSP stays awake until the next reboot. The SLIMbus controller
+driver cannot release its channels in the DSP; a patch posted upstream for
+that (not merged) broke the microphones here, so it is not included.
 
 ## Phosh
 
