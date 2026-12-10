@@ -1,0 +1,34 @@
+#!/bin/sh
+# Run by wake-sync.timer, which wakes the phone from suspend every 10 minutes
+# so that mail and chat apps can fetch new messages. If the phone was asleep
+# and the screen is still off, give the apps time to sync, then suspend again:
+# GNOME does not suspend again by itself after a wake without user activity.
+#
+# Calls and SMS do not need this: they wake the phone through the modem.
+
+WINDOW=${WAKE_SYNC_WINDOW:-75}
+BL=/sys/class/backlight/ae94000.dsi.0/bl_power
+
+screen_off() { [ "$(cat $BL)" = 4 ]; }
+
+# Only act right after a wake from suspend: if the phone was awake anyway,
+# the normal idle handling applies.
+resumed=$(systemctl show systemd-suspend.service -p ExecMainExitTimestamp \
+	--timestamp=unix --value | tr -d @)
+[ -n "$resumed" ] && [ $(( $(date +%s) - resumed )) -le 60 ] || exit 0
+
+screen_off || exit 0
+echo "woke from suspend, syncing for ${WINDOW}s"
+sleep "$WINDOW"
+
+if ! screen_off; then
+	echo "screen turned on, staying awake"
+	exit 0
+fi
+if mmcli -m any --voice-list-calls 2>/dev/null | grep -q "/Call/"; then
+	echo "call in progress, staying awake"
+	exit 0
+fi
+
+echo "suspending again"
+systemctl suspend

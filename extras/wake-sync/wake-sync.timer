@@ -1,0 +1,10 @@
+[Unit]
+Description=Wake the phone every 10 minutes to fetch mail and messages
+
+[Timer]
+OnCalendar=*:0/10
+AccuracySec=1s
+WakeSystem=true
+
+[Install]
+WantedBy=timers.target

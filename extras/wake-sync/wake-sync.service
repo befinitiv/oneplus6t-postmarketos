@@ -1,0 +1,6 @@
+[Unit]
+Description=Let apps fetch mail and messages after a timer wake, then suspend again
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/wake-sync

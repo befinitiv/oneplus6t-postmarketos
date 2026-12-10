@@ -362,6 +362,25 @@ that uses the location keeps the modem's GPS sending positions about 20 times
 a second, and each of them now wakes the phone: close map apps before putting
 the phone away.
 
+### Fetching mail while suspended
+
+GNOME suspends the phone after 15 minutes on battery with the screen off, and
+from then on mail and chat apps receive nothing until the phone wakes.
+`extras/wake-sync/` wakes the phone every 10 minutes with a systemd timer,
+gives the apps 75 seconds to sync, and suspends it again if the screen is
+still off and no call is in progress. It does nothing when the phone was
+awake anyway. GNOME does not suspend again by itself after such a wake, as
+there was no user activity.
+
+```sh
+sudo install -m 0755 extras/wake-sync/wake-sync /usr/local/bin/
+sudo install -m 0644 extras/wake-sync/wake-sync.service extras/wake-sync/wake-sync.timer /etc/systemd/system/
+sudo systemctl enable --now wake-sync.timer
+```
+
+The window is set with `WAKE_SYNC_WINDOW` (seconds) in the service. The power
+cost has not been measured reliably yet.
+
 ## Bluetooth audio
 
 `extras/bluetooth-audio/` (needs PipeWire, see [Calls](#calls)):
