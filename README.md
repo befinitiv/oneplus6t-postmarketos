@@ -230,6 +230,23 @@ DDR and interconnect sleep votes at 0. The `aosd` and `cxsd` counters still
 stay at 0, also with Bluetooth, Wi-Fi and the SIM out, so something else
 still blocks the deepest states.
 
+The clock controllers `gcc` and `gpucc` also wait for the GPU's management
+unit (GMU), which has no driver of its own, so their `sync_state()` never
+runs, and the kernel keeps every power domain that was on at boot powered.
+Seven of them hang off CX and kept it at retention in suspend.
+`extras/sync-state/clock-sync-state.service` forces `sync_state()` once the
+system is up; with it, CX and MX drop to 0 in suspend. Upstream has a fix in
+review ("drm/msm: Attach a driver to the GMU").
+
+```sh
+sudo install -m 0644 extras/sync-state/clock-sync-state.service /etc/systemd/system/
+sudo systemctl enable --now clock-sync-state.service
+```
+
+Measured over one hour with all of this, Bluetooth and Wi-Fi on, no SIM:
+28 mA suspended. In that hour the audio DSP stayed awake for an unknown
+reason, which it did not in shorter tests.
+
 Known problem: after the earpiece or a microphone was used, for example in a
 call, the audio DSP stays awake until the next reboot. The SLIMbus controller
 driver cannot release its channels in the DSP; a patch posted upstream for

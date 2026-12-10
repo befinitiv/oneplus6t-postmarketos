@@ -1,0 +1,15 @@
+[Unit]
+Description=Let the SDM845 clock controllers release boot-time power domains
+# gcc and gpucc wait for the GMU, which has no driver of its own (the Adreno
+# driver uses it directly), so their sync_state() never runs and genpd keeps
+# every GDSC that was on at boot powered, holding the CX rail on in suspend.
+# Force sync_state once the GPU has probed. Upstream fix pending:
+# "drm/msm: Attach a driver to the GMU".
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'for d in 100000.clock-controller 5090000.clock-controller; do f=/sys/bus/platform/devices/$d/state_synced; [ "$(cat $f)" = 1 ] || printf 1 > $f; done'
+
+[Install]
+WantedBy=multi-user.target
