@@ -398,14 +398,14 @@ sudo install -m 0644 extras/wake-sync/wake-sync.service extras/wake-sync/wake-sy
 sudo systemctl enable --now wake-sync.timer
 ```
 
-The window is set with `WAKE_SYNC_WINDOW` (seconds) in the service. The power
-cost has not been measured reliably yet.
+The window is set with `WAKE_SYNC_WINDOW` (seconds) in the service. The
+75 seconds every 10 minutes keep the phone awake about 12% of the time; see
+the measurement below.
 
 ### Waking without the user
 
-The phone also wakes from suspend on its own every one to two minutes: the
-modem syncs its file system through `rmtfs`, and each of these requests
-wakes the phone (traced with kprobes on `qrtr_endpoint_post`: a QMI request,
+The phone also wakes from suspend on its own: the modem syncs its file
+system through `rmtfs`, and each of these requests wakes the phone (traced with kprobes on `qrtr_endpoint_post`: a QMI request,
 message 3, from the modem to rmtfs, about 20 to 90 seconds into a suspend).
 That wake is needed, the modem waits for the answer. But then Phosh and
 gnome-settings-daemon both turned the screen on, as they do after every
@@ -432,6 +432,28 @@ sudo systemctl enable wake-resuspend.service
 Tested at the login screen: a modem wake 15 seconds into a suspend left the
 screen off, and the phone suspended again 16 seconds later and stayed
 suspended for the rest of the test (more than 3 minutes).
+
+How often the modem wakes the phone varies: during the tests above it was
+every 20 seconds to 2 minutes, but left untouched overnight the phone slept
+through whole 10 minute timer intervals for an hour, until a single wake
+after which, without `wake-resuspend`, it stayed awake for the next five
+hours.
+
+Measured in the user session (kernel r47) with the battery gauge, unplugged
+and untouched, Wi-Fi, Bluetooth and the SIM on, screen off, about an hour
+each:
+
+| | Average | Suspended |
+|---|---|---|
+| Awake, no suspend | 47-56 mA | 0% |
+| Auto-suspend, `wake-sync` and `wake-resuspend` | 34 mA | 87% |
+
+In the second hour the phone woke 8 times: 7 times for the timer, which
+kept it awake for 75 seconds each, and once on its own, after which
+`wake-resuspend` suspended it again 10 seconds later. The suspended current
+works out to about 31 mA. With a 2.8 Ah battery that is about three and a
+half days of standby instead of about two and a quarter. The deepest sleep
+states would save more (see [Deep sleep](#deep-sleep)).
 
 ## Bluetooth audio
 
