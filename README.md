@@ -563,6 +563,43 @@ mSBC it is audible, and a 440 Hz tone sounds clearer. A real call over
 mSBC had sound on the headset after every switch between headset,
 earpiece and speaker.
 
+## Location
+
+The modem's GPS works through ModemManager and geoclue: outdoors the first fix
+came about 48 s after a cold start, with 7 satellites. geoclue switches the GPS
+on while an app asks for a location and off again afterwards.
+
+### Location in Waydroid
+
+Waydroid has no GPS of its own, so Android apps such as CoMaps never got a
+position. `extras/waydroid-location/` is a system service that replaces
+Android's `fused` and `gps` location providers with test providers and, while
+an Android app asks for a location, feeds them the position from geoclue once
+a second:
+
+- It starts with Waydroid and does nothing until an app asks for a location.
+  Then it starts geoclue, which switches the GPS on. 30 s after the last app
+  stopped asking, it stops geoclue again, so the GPS is off while no app needs
+  it.
+- Indoors geoclue only has the position estimated from the mobile network and
+  Wi-Fi, with an accuracy of tens of kilometres; outdoors the GPS fix takes over.
+- geoclue makes every client wait for a permission agent of its user, and phosh
+  only runs one for the logged-in user, not for root. The service therefore
+  talks to geoclue as the user running phosh and needs a phosh session.
+- Only the position is passed on. The compass and motion sensors sit behind the
+  SDM845's sensor DSP, which mainline Linux does not support, so Android gets
+  no heading.
+
+Install it with:
+
+```sh
+sudo install -m 0755 extras/waydroid-location/waydroid-location-bridge /usr/local/bin/
+sudo install -m 0644 extras/waydroid-location/waydroid-location-bridge.service /etc/systemd/system/
+sudo install -m 0644 extras/waydroid-location/90-waydroid-location-bridge.conf /etc/geoclue/conf.d/
+sudo systemctl restart geoclue
+sudo systemctl enable --now waydroid-location-bridge
+```
+
 ## Building
 
 With [pmbootstrap](https://docs.postmarketos.org/pmbootstrap/), copy a recipe

@@ -1,0 +1,273 @@
+#!/usr/bin/python3
+"""Feed the phone's location (geoclue) into Waydroid.
+
+Waydroid has no GNSS HAL, so Android apps never get a position. This
+replaces Android's "fused" and "gps" providers with test providers and,
+while an Android app asks for a location, pushes geoclue fixes into them
+once a second. geoclue (and with it the modem GPS) only runs while an app
+is asking.
+"""
+
+import os
+import subprocess
+import sys
+import time
+
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib  # noqa: E402
+
+LXC_PATH = "/var/lib/waydroid/lxc"
+PROVIDERS = ("fused", "gps")
+DESKTOP_ID = "waydroid-location-bridge"
+IDLE_STOP = 30          # s without an Android request before GPS goes off
+CHECK_INTERVAL = 3      # s between checks of Android's location requests
+MARKER = "__wlb_done__"
+
+
+def log(*a):
+    print(*a, flush=True)
+
+
+def container_running():
+    try:
+        out = subprocess.run(["lxc-info", "-P", LXC_PATH, "-n", "waydroid",
+                              "-s"], capture_output=True, text=True,
+                             timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return "RUNNING" in out
+
+
+class AndroidShell:
+    """One long-lived `waydroid shell`; commands go in on stdin."""
+
+    def __init__(self):
+        self.p = subprocess.Popen(["waydroid", "shell"],
+                                  stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True,
+                                  bufsize=1)
+
+    def alive(self):
+        return self.p.poll() is None
+
+    def run(self, cmd):
+        """Run cmd and return its output lines."""
+        self.p.stdin.write(f"{cmd} 2>&1; echo {MARKER}\n")
+        self.p.stdin.flush()
+        lines = []
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise BrokenPipeError("waydroid shell exited")
+            line = line.rstrip("\n")
+            if line == MARKER:
+                return lines
+            lines.append(line)
+
+    def close(self):
+        try:
+            self.p.stdin.write("exit\n")
+            self.p.stdin.flush()
+            self.p.wait(timeout=5)
+        except Exception:
+            self.p.kill()
+
+
+class Geoclue:
+    BUS = "org.freedesktop.GeoClue2"
+
+    def __init__(self):
+        self.bus = None
+        self.client = None
+
+    @staticmethod
+    def session_uid():
+        """uid of the logged-in phosh user (it runs the geoclue agent)"""
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                with open(f"/proc/{pid}/comm") as f:
+                    if f.read().strip() != "phosh":
+                        continue
+                return os.stat(f"/proc/{pid}").st_uid
+            except OSError:
+                continue
+        return None
+
+    def connect(self):
+        """geoclue makes every client wait for an agent of its uid, and
+        there is none for root, so connect to the bus as the phosh user."""
+        uid = self.session_uid()
+        if uid is None:
+            raise GLib.Error("no phosh session (no geoclue agent)")
+        addr = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SYSTEM, None)
+        os.seteuid(uid)
+        try:
+            self.bus = Gio.DBusConnection.new_for_address_sync(
+                addr, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT |
+                Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+        finally:
+            os.seteuid(0)
+
+    def _call(self, path, iface, method, args=None, rtype=None):
+        return self.bus.call_sync(self.BUS, path, iface, method, args,
+                                  rtype, Gio.DBusCallFlags.NONE, 10000,
+                                  None)
+
+    def _get(self, path, iface, prop):
+        v = self._call(path, "org.freedesktop.DBus.Properties", "Get",
+                       GLib.Variant("(ss)", (iface, prop)),
+                       GLib.VariantType("(v)"))
+        return v.unpack()[0]
+
+    def _set(self, prop, variant):
+        self._call(self.client, "org.freedesktop.DBus.Properties", "Set",
+                   GLib.Variant("(ssv)", ("org.freedesktop.GeoClue2.Client",
+                                          prop, variant)))
+
+    def start(self):
+        if self.client:
+            return
+        if self.bus is None:
+            self.connect()
+        self.client = self._call("/org/freedesktop/GeoClue2/Manager",
+                                 "org.freedesktop.GeoClue2.Manager",
+                                 "CreateClient", None,
+                                 GLib.VariantType("(o)")).unpack()[0]
+        self._set("DesktopId", GLib.Variant("s", DESKTOP_ID))
+        self._set("RequestedAccuracyLevel", GLib.Variant("u", 8))  # exact
+        self._call(self.client, "org.freedesktop.GeoClue2.Client", "Start")
+        log("geoclue started")
+
+    def stop(self):
+        if not self.client:
+            return
+        try:
+            self._call(self.client, "org.freedesktop.GeoClue2.Client",
+                       "Stop")
+            self._call("/org/freedesktop/GeoClue2/Manager",
+                       "org.freedesktop.GeoClue2.Manager", "DeleteClient",
+                       GLib.Variant("(o)", (self.client,)))
+        except GLib.Error as e:
+            log("geoclue stop:", e.message)
+        self.drop()
+        log("geoclue stopped")
+
+    def drop(self):
+        self.client = None
+        if self.bus:
+            try:
+                self.bus.close_sync(None)
+            except GLib.Error:
+                pass
+            self.bus = None
+
+    def location(self):
+        """(lat, lon, accuracy, description) or None."""
+        if not self.client:
+            return None
+        path = self._get(self.client, "org.freedesktop.GeoClue2.Client",
+                         "Location")
+        if path == "/":
+            return None
+        i = "org.freedesktop.GeoClue2.Location"
+        return (self._get(path, i, "Latitude"),
+                self._get(path, i, "Longitude"),
+                self._get(path, i, "Accuracy"),
+                self._get(path, i, "Description"))
+
+
+def setup_mocks(sh):
+    """Add the missing test providers. Re-adding an existing one would
+    drop the apps' requests on it."""
+    sh.run("appops set 0 android:mock_location allow")
+    out = sh.run("dumpsys location | grep -E '^    (fused|gps) provider'")
+    for p in PROVIDERS:
+        if f"    {p} provider [mock]:" in out:
+            continue
+        extra = " --requiresSatellite" if p == "gps" else ""
+        sh.run(f"cmd location providers add-test-provider {p}{extra}")
+        sh.run(f"cmd location providers set-test-provider-enabled {p} true")
+    log("mock providers set up")
+
+
+def android_state(sh):
+    """(mocks present, some app requests a location)"""
+    out = sh.run("dumpsys location | grep -A1 -E "
+                 "'^    (fused|gps) provider'")
+    mocks = sum("provider [mock]" in line for line in out)
+    active = any("service: ProviderRequest[" in line and
+                 "ProviderRequest[OFF]" not in line for line in out)
+    return mocks == len(PROVIDERS), active
+
+
+def main():
+    geo = Geoclue()
+    sh = None
+    last_request = 0.0
+    last_check = 0.0
+    active = False
+    last_desc = None
+    while True:
+        try:
+            if not container_running():
+                if sh:
+                    sh.close()
+                    sh = None
+                    log("container stopped")
+                geo.stop()
+                time.sleep(5)
+                continue
+
+            if sh is None or not sh.alive():
+                sh = AndroidShell()
+                if sh.run("getprop sys.boot_completed") != ["1"]:
+                    sh.close()
+                    sh = None
+                    time.sleep(5)
+                    continue
+                setup_mocks(sh)
+
+            now = time.monotonic()
+            if now - last_check >= CHECK_INTERVAL:
+                last_check = now
+                mocks, active = android_state(sh)
+                if not mocks:
+                    setup_mocks(sh)
+                if active:
+                    last_request = now
+
+            if active:
+                geo.start()
+            elif geo.client and now - last_request > IDLE_STOP:
+                geo.stop()
+
+            loc = geo.location() if active else None
+            if loc:
+                lat, lon, acc, desc = loc
+                if desc != last_desc:
+                    log("source:", desc)
+                    last_desc = desc
+                # geoclue reports GPS fixes with accuracy 0
+                acc = acc if acc >= 1 else 10
+                for p in PROVIDERS:
+                    sh.run(f"cmd location providers set-test-provider-"
+                           f"location {p} --location {lat:.7f},{lon:.7f} "
+                           f"--accuracy {acc:.1f}")
+            time.sleep(1)
+        except (BrokenPipeError, OSError) as e:
+            log("android shell:", e)
+            sh = None
+            time.sleep(5)
+        except GLib.Error as e:
+            log("geoclue:", e.message)
+            geo.drop()
+            time.sleep(5)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

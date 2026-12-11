@@ -1,0 +1,12 @@
+[Unit]
+Description=Feed the phone's location (geoclue) into Waydroid
+After=waydroid-container.service geoclue.service
+Wants=geoclue.service
+
+[Service]
+ExecStart=/usr/local/bin/waydroid-location-bridge
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
