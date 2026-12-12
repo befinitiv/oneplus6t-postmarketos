@@ -600,6 +600,32 @@ sudo systemctl restart geoclue
 sudo systemctl enable --now waydroid-location-bridge
 ```
 
+## Waydroid after a boot from charging
+
+When the phone is switched on from the charging screen, the bootloader passes
+`androidboot.mode=charger` on the kernel command line, before
+`androidboot.mode=normal`. Waydroid's Android reads the same command line,
+takes the first value and runs its charger boot: it never starts the Android
+system, and an app started from phosh hangs on an empty screen.
+
+`extras/waydroid-charger-boot/` gives the container a command line in normal
+mode. `waydroid-cmdline` runs before the Waydroid container starts, writes a
+copy of the command line with `charger` replaced by `normal`, and adds an LXC
+mount hook, `waydroid-cmdline-hook`, that bind-mounts the copy over the
+container's `/proc/cmdline`. LXC refuses mount entries onto `/proc` from
+outside the container, hence the hook. `waydroid init` and upgrades rewrite
+the LXC config, so the hook is added again on every start.
+
+Install it with:
+
+```sh
+sudo install -m 0755 extras/waydroid-charger-boot/waydroid-cmdline extras/waydroid-charger-boot/waydroid-cmdline-hook /usr/local/bin/
+sudo install -d /etc/systemd/system/waydroid-container.service.d
+sudo install -m 0644 extras/waydroid-charger-boot/waydroid-cmdline.conf /etc/systemd/system/waydroid-container.service.d/
+sudo systemctl daemon-reload
+sudo systemctl restart waydroid-container
+```
+
 ## Building
 
 With [pmbootstrap](https://docs.postmarketos.org/pmbootstrap/), copy a recipe

@@ -1,0 +1,23 @@
+#!/bin/sh
+# Waydroid's Android reads the host kernel command line. After a boot from
+# off-mode charging the bootloader passes androidboot.mode=charger before
+# androidboot.mode=normal; Android takes the first one, runs its charger boot
+# and never starts. Give the container a command line in normal mode.
+#
+# Run before the Waydroid container starts. LXC refuses mount entries onto
+# /proc from outside the container, so waydroid-cmdline-hook bind-mounts the
+# file from an LXC mount hook.
+set -eu
+
+CMDLINE=/run/waydroid-cmdline
+CONFIG=/var/lib/waydroid/lxc/waydroid/config
+HOOK="lxc.hook.mount = /usr/local/bin/waydroid-cmdline-hook"
+
+sed 's/androidboot\.mode=charger/androidboot.mode=normal/g' /proc/cmdline > "$CMDLINE.tmp"
+chmod 0444 "$CMDLINE.tmp"
+mv -f "$CMDLINE.tmp" "$CMDLINE"
+
+# waydroid init/upgrade rewrite the config, so add the hook every time
+if [ -f "$CONFIG" ] && ! grep -qxF "$HOOK" "$CONFIG"; then
+	printf '\n# Normal boot mode (waydroid-cmdline)\n%s\n' "$HOOK" >> "$CONFIG"
+fi

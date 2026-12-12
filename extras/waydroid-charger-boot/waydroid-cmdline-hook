@@ -1,0 +1,6 @@
+#!/bin/sh
+# LXC mount hook (see waydroid-cmdline): runs in the container's mount
+# namespace after /proc is mounted, with the root filesystem at
+# $LXC_ROOTFS_MOUNT and the host's /run still visible.
+[ -f /run/waydroid-cmdline ] && [ -e "$LXC_ROOTFS_MOUNT/proc/cmdline" ] || exit 0
+mount --bind /run/waydroid-cmdline "$LXC_ROOTFS_MOUNT/proc/cmdline"
