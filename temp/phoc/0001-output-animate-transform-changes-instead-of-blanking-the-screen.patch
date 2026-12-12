@@ -1,0 +1,405 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] output: animate transform changes instead of blanking the screen
+
+On a transform change the output was covered with a black shield until
+the clients had re-laid out for the new size, so the screen blanked on
+every rotation. Keep the last frame of the old orientation on screen
+instead: it stays still while the clients re-layout, then turns into the
+new orientation, shrinks to fit and fades out to the new layout.
+
+The render pass API only rotates in steps of 90 degrees, so the frame is
+drawn with GLES2 directly. Other renderers, flips and transform changes
+together with a mode or scale change keep the shield.
+---
+--- a/\1
++++ b/src/output.c	2026-12-13 00:14:48.034021239 +0100
+@@ -27,7 +27,9 @@
+ #include <time.h>
+ #include <wlr/backend/drm.h>
+ #include <wlr/config.h>
++#include <wlr/render/gles2.h>
+ #include <wlr/render/swapchain.h>
++#include <wlr/render/wlr_texture.h>
+ #include <wlr/types/wlr_compositor.h>
+ #include <wlr/types/wlr_gamma_control_v1.h>
+ #include <wlr/types/wlr_output_layout.h>
+@@ -36,6 +38,15 @@
+ #include <wlr/util/region.h>
+ #include <wlr/util/transform.h>
+ 
++#include <GLES2/gl2.h>
++#include <GLES2/gl2ext.h>
++#include <math.h>
++
++/* How long the old contents take to turn into the new orientation */
++#define PHOC_ANIM_DURATION_ROTATION_MS 350
++/* Give up waiting for clients to re-layout after this long */
++#define ROTATION_MAX_WAIT_US (1500 * 1000)
++
+ enum {
+   PROP_0,
+   PROP_WLR_OUTPUT,
+@@ -75,6 +86,19 @@
+   PhocLayoutTransaction *transaction;
+   gboolean modeset_shield;
+ 
++  /* The buffer last committed, kept to animate transform changes */
++  struct wlr_buffer *last_buffer;
++  enum wl_output_transform last_transform;
++  struct {
++    struct wlr_buffer  *buffer;
++    struct wlr_texture *texture;
++    int                 quarter_turns;
++    gboolean            waiting;
++    gint64              wait_start_us;
++    gint64              start_us;
++    gulong              render_end_id;
++  } rotation;
++
+   GSList  *blings;          /* (element-type: PhocBling) */
+   GSList  *debug_damage;    /* (element-type: PhocDebugDamageRegion) */
+ 
+@@ -117,6 +141,293 @@
+ } PhocOutputSurfaceIteratorData;
+ 
+ 
++/*
++ * Rotation animation: when the output transform changes, draw the last
++ * frame of the old orientation over the output instead of a black shield.
++ * It stays still while the clients re-layout for the new size, then turns
++ * into the new orientation and fades out, revealing the new layout. The
++ * wlr_render_pass API only rotates in steps of 90 degrees, so this draws
++ * with GLES2 directly; other renderers fall back to the shield.
++ */
++typedef struct {
++  GLuint program;
++  GLint  pos;
++  GLint  texcoord;
++  GLint  tex;
++  GLint  alpha;
++  gboolean failed;
++} PhocRotationShader;
++
++static PhocRotationShader rotation_shader_2d, rotation_shader_ext;
++
++static const char rotation_vertex_src[] =
++  "attribute vec2 pos;\n"
++  "attribute vec2 texcoord;\n"
++  "varying vec2 v_texcoord;\n"
++  "void main() {\n"
++  "  gl_Position = vec4(pos, 0.0, 1.0);\n"
++  "  v_texcoord = texcoord;\n"
++  "}\n";
++
++static const char rotation_fragment_2d_src[] =
++  "precision mediump float;\n"
++  "varying vec2 v_texcoord;\n"
++  "uniform sampler2D tex;\n"
++  "uniform float alpha;\n"
++  "void main() {\n"
++  "  gl_FragColor = vec4(texture2D(tex, v_texcoord).rgb, 1.0) * alpha;\n"
++  "}\n";
++
++static const char rotation_fragment_ext_src[] =
++  "#extension GL_OES_EGL_image_external : require\n"
++  "precision mediump float;\n"
++  "varying vec2 v_texcoord;\n"
++  "uniform samplerExternalOES tex;\n"
++  "uniform float alpha;\n"
++  "void main() {\n"
++  "  gl_FragColor = vec4(texture2D(tex, v_texcoord).rgb, 1.0) * alpha;\n"
++  "}\n";
++
++
++static GLuint
++rotation_compile_shader (GLenum type, const char *src)
++{
++  GLuint shader = glCreateShader (type);
++  GLint ok;
++
++  glShaderSource (shader, 1, &src, NULL);
++  glCompileShader (shader);
++  glGetShaderiv (shader, GL_COMPILE_STATUS, &ok);
++  if (!ok) {
++    g_warning ("Failed to compile rotation shader");
++    glDeleteShader (shader);
++    return 0;
++  }
++  return shader;
++}
++
++
++static PhocRotationShader *
++rotation_get_shader (GLenum target)
++{
++  PhocRotationShader *shader;
++  GLuint vert, frag;
++  GLint ok;
++
++  if (target == GL_TEXTURE_2D)
++    shader = &rotation_shader_2d;
++  else if (target == GL_TEXTURE_EXTERNAL_OES)
++    shader = &rotation_shader_ext;
++  else
++    return NULL;
++
++  if (shader->program || shader->failed)
++    return shader->program ? shader : NULL;
++
++  shader->failed = TRUE;
++  vert = rotation_compile_shader (GL_VERTEX_SHADER, rotation_vertex_src);
++  frag = rotation_compile_shader (GL_FRAGMENT_SHADER,
++                                  target == GL_TEXTURE_2D ? rotation_fragment_2d_src :
++                                                            rotation_fragment_ext_src);
++  if (!vert || !frag) {
++    glDeleteShader (vert);
++    glDeleteShader (frag);
++    return NULL;
++  }
++
++  shader->program = glCreateProgram ();
++  glAttachShader (shader->program, vert);
++  glAttachShader (shader->program, frag);
++  glLinkProgram (shader->program);
++  glDetachShader (shader->program, vert);
++  glDetachShader (shader->program, frag);
++  glDeleteShader (vert);
++  glDeleteShader (frag);
++  glGetProgramiv (shader->program, GL_LINK_STATUS, &ok);
++  if (!ok) {
++    g_warning ("Failed to link rotation shader");
++    glDeleteProgram (shader->program);
++    shader->program = 0;
++    return NULL;
++  }
++
++  shader->pos = glGetAttribLocation (shader->program, "pos");
++  shader->texcoord = glGetAttribLocation (shader->program, "texcoord");
++  shader->tex = glGetUniformLocation (shader->program, "tex");
++  shader->alpha = glGetUniformLocation (shader->program, "alpha");
++  shader->failed = FALSE;
++  return shader;
++}
++
++
++static double
++rotation_ease_in_out (double t)
++{
++  t = CLAMP (t, 0.0, 1.0);
++  return t < 0.5 ? 4 * t * t * t : 1 - pow (-2 * t + 2, 3) / 2;
++}
++
++
++static gboolean
++rotation_draw (PhocOutput *self, double t)
++{
++  PhocOutputPrivate *priv = phoc_output_get_instance_private (self);
++  struct wlr_gles2_texture_attribs attribs;
++  PhocRotationShader *shader;
++  double w = priv->rotation.texture->width, h = priv->rotation.texture->height;
++  double e, angle, scale, end_scale, alpha, c, s;
++  GLfloat pos[8], texcoord[8] = { 0, 0, 1, 0, 0, 1, 1, 1 };
++  const double corners[4][2] = { { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } };
++
++  wlr_gles2_texture_get_attribs (priv->rotation.texture, &attribs);
++  shader = rotation_get_shader (attribs.target);
++  if (shader == NULL)
++    return FALSE;
++
++  /*
++   * Work in buffer pixels: at t = 0 the old buffer is drawn unchanged. It
++   * then turns by the transform change and shrinks to fit the output.
++   */
++  e = rotation_ease_in_out (t);
++  angle = -priv->rotation.quarter_turns * G_PI_2 * e;
++  end_scale = priv->rotation.quarter_turns % 2 ? MIN (w / h, h / w) : 1.0;
++  scale = 1.0 + (end_scale - 1.0) * e;
++  alpha = 1.0 - rotation_ease_in_out ((t - 0.2) / 0.8);
++  c = cos (angle);
++  s = sin (angle);
++
++  for (int i = 0; i < 4; i++) {
++    double dx = corners[i][0] * w / 2 * scale, dy = corners[i][1] * h / 2 * scale;
++    double x = w / 2 + dx * c - dy * s, y = h / 2 + dx * s + dy * c;
++
++    pos[2 * i] = x / w * 2 - 1;
++    pos[2 * i + 1] = y / h * 2 - 1;
++  }
++
++  glDisable (GL_SCISSOR_TEST);
++  if (alpha < 1.0) {
++    glEnable (GL_BLEND);
++    glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
++  } else {
++    glDisable (GL_BLEND);
++  }
++
++  glActiveTexture (GL_TEXTURE0);
++  glBindTexture (attribs.target, attribs.tex);
++  glTexParameteri (attribs.target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++  glTexParameteri (attribs.target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++
++  glUseProgram (shader->program);
++  glUniform1i (shader->tex, 0);
++  glUniform1f (shader->alpha, alpha);
++
++  glVertexAttribPointer (shader->pos, 2, GL_FLOAT, GL_FALSE, 0, pos);
++  glVertexAttribPointer (shader->texcoord, 2, GL_FLOAT, GL_FALSE, 0, texcoord);
++  glEnableVertexAttribArray (shader->pos);
++  glEnableVertexAttribArray (shader->texcoord);
++  glDrawArrays (GL_TRIANGLE_STRIP, 0, 4);
++  glDisableVertexAttribArray (shader->pos);
++  glDisableVertexAttribArray (shader->texcoord);
++
++  glBindTexture (attribs.target, 0);
++  glUseProgram (0);
++  glDisable (GL_BLEND);
++
++  return TRUE;
++}
++
++
++static void
++rotation_clear (PhocOutput *self)
++{
++  PhocOutputPrivate *priv = phoc_output_get_instance_private (self);
++  PhocRenderer *renderer = phoc_server_get_renderer (phoc_server_get_default ());
++
++  if (renderer)
++    g_clear_signal_handler (&priv->rotation.render_end_id, renderer);
++  g_clear_pointer (&priv->rotation.texture, wlr_texture_destroy);
++  g_clear_pointer (&priv->rotation.buffer, wlr_buffer_unlock);
++}
++
++
++static void
++on_rotation_render_end (PhocOutput *self, PhocRenderContext *ctx)
++{
++  PhocOutputPrivate *priv = phoc_output_get_instance_private (self);
++  gint64 now = g_get_monotonic_time ();
++  double t = 0.0;
++
++  if (ctx->output != self)
++    return;
++
++  if (priv->rotation.waiting) {
++    if (!phoc_layout_transaction_is_active (phoc_layout_transaction_get_default ()) ||
++        now - priv->rotation.wait_start_us > ROTATION_MAX_WAIT_US) {
++      priv->rotation.waiting = FALSE;
++      priv->rotation.start_us = now;
++    }
++  } else {
++    t = (double)(now - priv->rotation.start_us) / (PHOC_ANIM_DURATION_ROTATION_MS * 1000);
++  }
++
++  if (t >= 1.0 || !rotation_draw (self, t)) {
++    rotation_clear (self);
++    phoc_output_damage_whole (self);
++    return;
++  }
++
++  /* Keep frames coming until the animation is done */
++  phoc_output_damage_whole (self);
++}
++
++
++static gboolean
++rotation_begin (PhocOutput *self, enum wl_output_transform old, enum wl_output_transform new)
++{
++  PhocOutputPrivate *priv = phoc_output_get_instance_private (self);
++  PhocRenderer *renderer = phoc_server_get_renderer (phoc_server_get_default ());
++  struct wlr_renderer *wlr_renderer;
++  struct wlr_texture *texture;
++  int turns;
++
++  rotation_clear (self);
++
++  if (renderer == NULL || priv->last_buffer == NULL)
++    return FALSE;
++
++  /* Only plain rotations, no flips */
++  if (old > WL_OUTPUT_TRANSFORM_270 || new > WL_OUTPUT_TRANSFORM_270)
++    return FALSE;
++
++  turns = (new - old + 4) % 4;
++  if (turns == 0)
++    return FALSE;
++  if (turns == 3)
++    turns = -1;
++
++  wlr_renderer = phoc_renderer_get_wlr_renderer (renderer);
++  if (!wlr_renderer_is_gles2 (wlr_renderer))
++    return FALSE;
++
++  texture = wlr_texture_from_buffer (wlr_renderer, priv->last_buffer);
++  if (texture == NULL)
++    return FALSE;
++
++  /* Keep the buffer from being reused while it is drawn */
++  priv->rotation.buffer = wlr_buffer_lock (priv->last_buffer);
++  priv->rotation.texture = texture;
++  priv->rotation.quarter_turns = turns;
++  priv->rotation.waiting = TRUE;
++  priv->rotation.wait_start_us = g_get_monotonic_time ();
++  priv->rotation.render_end_id = g_signal_connect_swapped (renderer,
++                                                           "render-end",
++                                                           G_CALLBACK (on_rotation_render_end),
++                                                           self);
++  phoc_output_damage_whole (self);
++  return TRUE;
++}
++
++
+ static void
+ on_transaction_active_changed (PhocOutput            *self,
+                                GParamSpec            *pspec,
+@@ -288,6 +599,7 @@
+ 
+   priv->frame_callback_next_id = 1;
+   priv->last_frame_us = g_get_monotonic_time ();
++  priv->last_transform = WL_OUTPUT_TRANSFORM_NORMAL;
+   priv->shield = phoc_output_shield_new (self);
+ 
+   wl_list_init (&self->layer_surfaces);
+@@ -716,6 +1028,19 @@
+   PhocOutputPrivate *priv = phoc_output_get_instance_private (self);
+   PhocDesktop *desktop = phoc_server_get_desktop (phoc_server_get_default ());
+   struct wlr_output_event_commit *event = data;
++  gboolean rotating = FALSE;
++
++  if (event->state->committed & WLR_OUTPUT_STATE_TRANSFORM &&
++      !(event->state->committed & (WLR_OUTPUT_STATE_MODE | WLR_OUTPUT_STATE_SCALE)))
++    rotating = rotation_begin (self, priv->last_transform, self->wlr_output->transform);
++  priv->last_transform = self->wlr_output->transform;
++
++  if (event->state->committed & WLR_OUTPUT_STATE_BUFFER && event->state->buffer) {
++    struct wlr_buffer *buffer = wlr_buffer_lock (event->state->buffer);
++
++    g_clear_pointer (&priv->last_buffer, wlr_buffer_unlock);
++    priv->last_buffer = buffer;
++  }
+ 
+   if (event->state->committed & (WLR_OUTPUT_STATE_MODE |
+                                  WLR_OUTPUT_STATE_SCALE |
+@@ -724,8 +1049,10 @@
+ 
+     configure_sent = phoc_layer_shell_arrange (self);
+     /* The arranging of the layer surfaces will kick of a transaction,
+-     * dim screen until this finished to avoid flickering */
++     * dim screen until this finished to avoid flickering. A rotation
++     * animation covers the output in that time instead. */
+     if (configure_sent &&
++        !rotating &&
+         !priv->modeset_shield &&
+         !phoc_output_shield_is_raised (priv->shield)) {
+       phoc_output_raise_shield (self, FALSE);
+@@ -1141,6 +1468,9 @@
+   g_clear_object (&priv->cutouts);
+   g_clear_object (&priv->shield);
+ 
++  rotation_clear (self);
++  g_clear_pointer (&priv->last_buffer, wlr_buffer_unlock);
++
+   G_OBJECT_CLASS (phoc_output_parent_class)->finalize (object);
+ }
+ 

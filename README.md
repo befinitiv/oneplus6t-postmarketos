@@ -18,6 +18,7 @@ official postmarketOS project and has not been reviewed upstream.
 | `temp/snapshot` | 51.0-r103 | Snapshot camera app that uses the full field of view, follows rotation, records smoothly, takes pictures with the volume keys and opens captures in the image viewer |
 | `temp/calls` | 51.1-r101 | Pick earpiece, speaker or Bluetooth headset in the call screen |
 | `temp/gnome-settings-daemon` | 51.1-r100 | The screen stays off when the phone wakes without the user |
+| `temp/phoc` | 0.59.0-r101 | Screen rotation turns the old picture into the new orientation instead of blanking the screen |
 | `extra-repos/systemd/phosh` | 0.59.0-r103 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck, the volume keys as camera shutter, picking earpiece, speaker or Bluetooth headset in the call screen, and a screen that stays off when the phone wakes without the user |
 
 ## Cameras
@@ -283,6 +284,16 @@ fixed:
   claim the sensor, and phosh releases it while the screen is off. After
   unlocking, phosh used the orientation from before the screen went off. It
   now asks for the current orientation when it claims the sensor again.
+
+On every rotation the screen went black until the apps had redrawn for the
+new size. phoc, the compositor, now keeps the last picture of the old
+orientation on screen instead: it stays still while the apps redraw, then
+turns into the new orientation in 350 ms, shrinking to fit and fading into
+the new layout. wlroots draws rotated pictures only in steps of 90 degrees, so
+phoc draws it with OpenGL ES directly; flips, and rotations together with a
+resolution or scale change, still use the black screen. `temp/phoc` is
+Alpine's phoc recipe with the patch, built with the bundled wlroots like the
+original.
 
 While Snapshot is the app in front, the volume keys work as the camera
 shutter: they take a picture, or start and stop a recording in video mode,
@@ -586,9 +597,8 @@ a second:
 - geoclue makes every client wait for a permission agent of its user, and phosh
   only runs one for the logged-in user, not for root. The service therefore
   talks to geoclue as the user running phosh and needs a phosh session.
-- Only the position is passed on. The compass and motion sensors sit behind the
-  SDM845's sensor DSP, which mainline Linux does not support, so Android gets
-  no heading.
+- Only the position is passed on, so Android gets no heading. The phone's
+  compass works through iio-sensor-proxy, but it is not passed on yet.
 
 Install it with:
 
@@ -638,6 +648,7 @@ pmbootstrap build --arch aarch64 snapshot
 pmbootstrap build --arch aarch64 calls
 pmbootstrap build --arch aarch64 gnome-settings-daemon
 pmbootstrap build --arch aarch64 phosh
+pmbootstrap build --arch aarch64 phoc
 pmbootstrap build --arch aarch64 alsa-ucm-conf-sdm845
 ```
 
