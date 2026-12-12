@@ -67,13 +67,24 @@ class AndroidShell:
                 return lines
             lines.append(line)
 
+    def discard(self):
+        """Drop a shell whose container went away, without the pipe errors
+        Python would print when it finalizes the dead pipes."""
+        self.p.kill()
+        for f in (self.p.stdin, self.p.stdout):
+            try:
+                f.close()
+            except OSError:
+                pass
+        self.p.wait()
+
     def close(self):
         try:
             self.p.stdin.write("exit\n")
             self.p.stdin.flush()
             self.p.wait(timeout=5)
         except Exception:
-            self.p.kill()
+            self.discard()
 
 
 class Geoclue:
@@ -261,6 +272,8 @@ def main():
             time.sleep(1)
         except (BrokenPipeError, OSError) as e:
             log("android shell:", e)
+            if sh:
+                sh.discard()
             sh = None
             time.sleep(5)
         except GLib.Error as e:
