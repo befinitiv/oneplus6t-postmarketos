@@ -12,14 +12,14 @@ official postmarketOS project and has not been reviewed upstream.
 
 | Recipe | Version | What it changes |
 |---|---|---|
-| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r47 | Bluetooth headsets in calls, kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls, cameras missing after some boots, calls and SMS waking the phone, and votes that kept the SoC out of its sleep states |
+| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r80 | Bluetooth headsets in calls, kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls, cameras missing after some boots, calls and SMS waking the phone, votes that kept the SoC out of its sleep states, and a battery that reported full while discharging |
 | `device/community/alsa-ucm-conf-sdm845` | 3-r4 | The loudspeaker and Bluetooth headsets as call outputs |
 | `temp/libcamera` | 99990.7.2-r22 | Autofocus and image quality in the software ISP, tuning files, and focus motors that are only powered while a camera streams |
 | `temp/snapshot` | 51.0-r103 | Snapshot camera app that uses the full field of view, follows rotation, records smoothly, takes pictures with the volume keys and opens captures in the image viewer |
 | `temp/calls` | 51.1-r101 | Pick earpiece, speaker or Bluetooth headset in the call screen |
 | `temp/gnome-settings-daemon` | 51.1-r100 | The screen stays off when the phone wakes without the user |
 | `temp/phoc` | 0.59.0-r101 | Screen rotation turns the old picture into the new orientation instead of blanking the screen |
-| `extra-repos/systemd/phosh` | 0.59.0-r103 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck, the volume keys as camera shutter, picking earpiece, speaker or Bluetooth headset in the call screen, and a screen that stays off when the phone wakes without the user |
+| `extra-repos/systemd/phosh` | 0.59.0-r104 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck, the volume keys as camera shutter, picking earpiece, speaker or Bluetooth headset in the call screen, a screen that stays off when the phone wakes without the user, and a screen that turns on for incoming calls |
 
 ## Cameras
 
@@ -426,8 +426,13 @@ the screen on for a minute and awake for a quarter of an hour.
 
 - `phosh` and `gnome-settings-daemon` no longer turn the screen on after a
   resume if it was off when the phone suspended. A wake by the user still
-  does: the power key press counts as user activity, and calls and
-  notifications wake the screen themselves.
+  does: the power key press counts as user activity, and notifications wake
+  the screen themselves.
+- Phosh turned the screen on for a ringing call only through that resume, so
+  a call that came in while the phone was already awake with the screen off
+  rang with the screen off and went unnoticed. Phosh now turns the screen on
+  when a call starts ringing; tested with three calls to the awake phone, the
+  screen came on about a second after each started ringing.
 - `extras/wake-sync/wake-resuspend.service` runs `wake-sync --resume` after
   every resume. If the screen is still off after 10 seconds
   (`WAKE_RESUSPEND_WINDOW`), long enough for ModemManager to fetch an SMS,
@@ -465,6 +470,19 @@ kept it awake for 75 seconds each, and once on its own, after which
 works out to about 31 mA. With a 2.8 Ah battery that is about three and a
 half days of standby instead of about two and a quarter. The deepest sleep
 states would save more (see [Deep sleep](#deep-sleep)).
+
+### Suspending on battery after a full charge
+
+After a full charge the phone did not suspend at all, and phosh kept showing
+it as plugged in, until the battery had dropped below 100%, which took hours.
+The battery gauge (bq27411) keeps its "full" flag while the remaining charge
+is above its learned full capacity (here 2693 mAh remaining against 2569 mAh
+full, so it shows 100%), and the kernel reported the battery as full whenever
+that flag was set, even with current flowing out. UPower then did not count
+the phone as on battery, and GNOME used its settings for mains power, which
+never suspend. The kernel now reports the battery as discharging whenever
+current flows out of it, and full only otherwise; after unplugging, UPower
+reports the phone on battery straight away.
 
 ## Bluetooth audio
 

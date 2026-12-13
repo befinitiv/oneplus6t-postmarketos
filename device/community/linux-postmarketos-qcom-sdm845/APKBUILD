@@ -5,7 +5,7 @@ maintainer="Casey Connolly <kcxt@postmarketos.org>"
 _flavor="postmarketos-qcom-sdm845"
 pkgname=linux-$_flavor
 pkgver=7.1_rc1
-pkgrel=47
+pkgrel=80
 pkgdesc="Mainline Kernel fork for SDM845 devices"
 arch="aarch64"
 _carch="arm64"
@@ -81,6 +81,7 @@ source="
 	arm64-dts-qcom-sdm845-add-the-bluetooth-slimbus-controller.patch
 	arm64-dts-qcom-sdm845-oneplus-route-bluetooth-sco-audio.patch
 	Bluetooth-SCO-let-the-controller-encode-msbc.patch
+	power-supply-bq27xxx-report-discharging-while-current-flows-out.patch
 "
 builddir="$srcdir/linux-$_tag"
 
@@ -170,4 +171,5 @@ cc5623e63a3c0920719e96b259db319840c0e82be61d756fdbdc88a574ed124eecc09142af0a738c
 7713a4aecfdf34db0c521c865ecc97715e2651af68f728c06dc6f873fc2206bb46108bddd9d93c04449cb7ca13cfbe1ea046f1745a525da75a2d6dc0ff297833  arm64-dts-qcom-sdm845-add-the-bluetooth-slimbus-controller.patch
 763dc2965eaae40f99cf2d78c5dbed3f417df5037a67708250001437812ca38b0c8dac5f6d481230e0aa4f8c9810b9303d003ba0fbe0b37f760d8c3be0aa1ca0  arm64-dts-qcom-sdm845-oneplus-route-bluetooth-sco-audio.patch
 9dbe872ce764b0589cafda85235ac4ece0438c8a4f84ca4721940006932118efbcace238e0e714c80c6d5d4ee0ec134735b873ca6d9728e085ed711e84518da8  Bluetooth-SCO-let-the-controller-encode-msbc.patch
+92ec3610ca894f502a4cef6cc6969c79a646fc237ee3841ea6d119f93b90502b6790688857c277cf12858786ce1a0e2f5124230cfb025719f7d8f59f4bfe63d5  power-supply-bq27xxx-report-discharging-while-current-flows-out.patch
 "
