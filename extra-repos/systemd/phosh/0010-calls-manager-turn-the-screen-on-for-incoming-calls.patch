@@ -1,0 +1,26 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] calls-manager: turn the screen on for incoming calls
+
+Phosh relied on the resume after suspend to turn the screen on for an
+incoming call. Patch 0009 no longer turns it on for every resume, and a
+call can also arrive while the phone is awake with the screen off (a timer
+or modem wake), so the phone rang with the screen off. Activate the
+screensaver wakeup-screen action when a new incoming call shows up.
+---
+--- a/src/calls-manager.c
++++ b/src/calls-manager.c
+@@ -120,6 +120,14 @@
+   g_debug ("New active call %s", path);
+   self->incoming = state == PHOSH_CALL_STATE_INCOMING;
+ 
++  /*
++   * Ringing must turn the screen on: the phone may already be awake with
++   * the screen off (e.g. a timer or modem wake) when the call comes in,
++   * and a resume does not turn the screen on by itself.
++   */
++  if (self->incoming)
++    phosh_shell_activate_action (phosh_shell_get_default (), "screensaver.wakeup-screen", NULL);
++
+   g_object_notify_by_pspec (G_OBJECT (self), props[PROP_ACTIVE_CALL]);
+ }
+ 
