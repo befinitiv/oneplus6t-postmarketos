@@ -1,0 +1,50 @@
+From 291fed48b0567b4f28ca6145449f7b8e6ec3f989 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 21:40:49 +0100
+Subject: [PATCH 2/3] build: Add gmobile
+
+Based on https://gitlab.gnome.org/GNOME/gnome-clocks/-/merge_requests/344
+using the system gmobile instead of a subproject, plus gio-unix for the
+logind inhibitor.
+---
+ meson.build     | 2 ++
+ src/meson.build | 3 +++
+ 2 files changed, 5 insertions(+)
+
+diff --git a/meson.build b/meson.build
+index d5c7250..c98dfe1 100644
+--- a/meson.build
++++ b/meson.build
+@@ -26,6 +26,8 @@ icu_i18n = dependency('icu-i18n', version: '>=60.0')
+ icu_uc = dependency('icu-uc', version: '>=60.0')
+ libgeoclue = dependency('libgeoclue-2.0', version: '>=2.4')
+ libadwaita = dependency ('libadwaita-1', version: '>=1.8.rc')
++gmobile = dependency('gmobile', version: '>= 0.3.0')
++giounix = dependency('gio-unix-2.0')
+ 
+ cc = meson.get_compiler('c')
+ math = cc.find_library('m', required: false)
+diff --git a/src/meson.build b/src/meson.build
+index bf3bde7..1e6e39c 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -1,6 +1,7 @@
+ clocks_c_sources = files('cutils.c', 'twilight.c')
+ 
+ clocks_c_args = [
++  '-DGMOBILE_USE_UNSTABLE_API',
+   '-DGWEATHER_I_KNOW_THIS_IS_UNSTABLE',
+   '-DGNOME_DESKTOP_USE_UNSTABLE_API',
+   '-DGETTEXT_PACKAGE="@0@"'.format(meson.project_name()),
+@@ -79,6 +80,8 @@ clocks_vala_c_args = [
+ clocks_dependencies = [
+   glib,
+   gio,
++  giounix,
++  gmobile,
+   gobject,
+   gtk,
+   gweather,
+-- 
+2.43.0
+

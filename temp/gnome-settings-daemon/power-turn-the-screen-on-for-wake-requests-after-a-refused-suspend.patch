@@ -1,0 +1,38 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] power: turn the screen on for wake requests after a refused suspend
+
+When the idle suspend is refused by a logind inhibitor, which
+is_action_inhibited() does not check, the idle mode stays at sleep, and
+WakeUpScreen from the shell (a ringing alarm or call) was ignored, as it
+only unidles from dim or blank. Unidle from sleep too, and go back to a
+blank screen afterwards.
+---
+--- a/plugins/power/gsd-power-manager.c
++++ b/plugins/power/gsd-power-manager.c
+@@ -2294,6 +2294,10 @@
+                         g_source_remove (manager->temporary_unidle_on_ac_id);
+                 } else {
+                         manager->previous_idle_mode = manager->current_idle_mode;
++                        /* Go back to a blank screen afterwards, not to a
++                         * second suspend attempt with the screen on */
++                        if (manager->previous_idle_mode == GSD_POWER_IDLE_MODE_SLEEP)
++                                manager->previous_idle_mode = GSD_POWER_IDLE_MODE_BLANK;
+                         idle_set_mode (manager, GSD_POWER_IDLE_MODE_NORMAL);
+                 }
+                 manager->temporary_unidle_on_ac_id = g_timeout_add_seconds (POWER_UP_TIME_ON_AC,
+@@ -2318,9 +2322,13 @@
+         if (manager->temporary_unidle_on_ac_id != 0)
+                 return TRUE;
+ 
+-        /* Do not unidle if our current state isn't dim or blank */
++        /* Do not unidle if our current state isn't dim, blank or sleep.
++         * Sleep stays the state when the suspend was refused, e.g. by a
++         * logind inhibitor that is_action_inhibited() does not see: an
++         * alarm or a call must still be able to turn the screen on then. */
+         if (manager->current_idle_mode != GSD_POWER_IDLE_MODE_BLANK &&
+-            manager->current_idle_mode != GSD_POWER_IDLE_MODE_DIM)
++            manager->current_idle_mode != GSD_POWER_IDLE_MODE_DIM &&
++            manager->current_idle_mode != GSD_POWER_IDLE_MODE_SLEEP)
+                 return FALSE;
+ 
+         return TRUE;

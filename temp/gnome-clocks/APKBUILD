@@ -1,0 +1,68 @@
+# Forked from Alpine to wake the phone from suspend for alarms
+# Contributor: Rasmus Thomsen <oss@cogitri.dev>
+maintainer="team/gnome <achill@achill.org>"
+pkgname=gnome-clocks
+pkgver=51.0
+pkgrel=102
+pkgdesc="Keep track of time"
+url="https://apps.gnome.org/Clocks"
+arch="all"
+license="GPL-2.0-or-later"
+depends="gsettings-desktop-schemas gnome-clocks-systemd"
+makedepends="
+	desktop-file-utils
+	geoclue-dev
+	geocode-glib-dev>=3.26.4-r1
+	gettext-dev
+	glib-dev
+	gmobile-dev
+	gnome-desktop-dev
+	gsound-dev
+	gtk4.0-dev
+	itstool
+	libadwaita-dev
+	libgweather4-dev
+	meson
+	vala
+	vorbis-tools
+	"
+checkdepends="appstream-glib"
+subpackages="$pkgname-lang $pkgname-doc"
+source="https://download.gnome.org/sources/gnome-clocks/${pkgver%.*}/gnome-clocks-$pkgver.tar.xz
+	0001-Add-argument-to-start-initial-instance-in-the-backgr.patch
+	0002-build-Add-gmobile.patch
+	0003-alarm-Wake-the-system-from-suspend-for-alarms.patch
+	wake-alarm.conf
+	"
+
+build() {
+	abuild-meson . output
+	meson compile -C output
+}
+
+check() {
+	meson test --print-errorlogs -C output
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+
+	# Clocks needs CAP_WAKE_ALARM from its systemd user service (in
+	# gnome-clocks-systemd), so start it through the service at login and
+	# when it is activated over D-Bus
+	install -Dm644 "$srcdir"/wake-alarm.conf \
+		"$pkgdir"/usr/lib/systemd/user/gnome-clocks.service.d/wake-alarm.conf
+	mkdir -p "$pkgdir"/usr/lib/systemd/user/graphical-session.target.wants
+	ln -s ../gnome-clocks.service \
+		"$pkgdir"/usr/lib/systemd/user/graphical-session.target.wants/gnome-clocks.service
+	echo "SystemdService=gnome-clocks.service" \
+		>> "$pkgdir"/usr/share/dbus-1/services/org.gnome.clocks.service
+}
+
+sha512sums="
+ef99375f5d464ee0b4bf0c7385ffe54e88117338f64b9f0965077a9ed9ff6ef97173882c2822f9de314f255c5ae59a4e458791aef5b88645d9500d27026346b0  gnome-clocks-51.0.tar.xz
+446e35ab1a6a83be6f4fbff760077ac1cc45b1c9d26acc476a13039020cbf6fe1b0f81003fd1ff3a257102758f40f7f0839ae3b25d44fe23f9ab5a210f684f8c  0001-Add-argument-to-start-initial-instance-in-the-backgr.patch
+0e87934425321c7a3aee5a50cc71da1714fd2857b079b18f27a0280222465e8e288ec84d25de310c7af28cda6893fe23d58ffcb6c4675a3f022e9cabc02e8108  0002-build-Add-gmobile.patch
+8bfe9baa93a5dad42e9b35d59f515eb1111e9295bfce47275957f542118eb0e1a5c7a856c55e63c9d87a0a16d8c8bc53de82b71ca21a6b81e68ac220448e767f  0003-alarm-Wake-the-system-from-suspend-for-alarms.patch
+32a80a48e28d782e04409b83a901d81b37d5251f3b1c9a3f0fb5e2913f0e513481fab267b04bda3c64d87050d7ed7c78f7090f69dce21805d32b66b7266c61a7  wake-alarm.conf
+"

@@ -1,0 +1,213 @@
+From 314324f74a2e3f1126edceafd25152595925e2af Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 21:41:35 +0100
+Subject: [PATCH 3/3] alarm: Wake the system from suspend for alarms
+
+Based on https://gitlab.gnome.org/GNOME/gnome-clocks/-/merge_requests/344:
+schedule a gmobile wakeup timer for the ring time, which takes the system
+out of suspend. Needs CAP_WAKE_ALARM, which the systemd user service grants.
+
+Additionally block suspend through logind from the wakeup until the alarm
+rang and while it rings, and inhibit idle while it rings, so that the
+system does not go back to sleep before or while the alarm rings. Send
+the alarm notification as urgent, so that the shell turns the screen on
+(GLib sends a high priority notification as normal urgency). Round
+the wakeup up to the first second after the ring time, skip ring times in
+the past and cancel the wakeup when an alarm is removed. Only alarms in
+the alarm list schedule wakeups: the setup dialog creates a throwaway
+alarm for every change of the time to look for duplicates, and each of
+them would wake the system and block suspend for a while.
+---
+ src/alarm-face.vala |   2 +
+ src/alarm-item.vala | 127 +++++++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 128 insertions(+), 1 deletion(-)
+
+diff --git a/src/alarm-face.vala b/src/alarm-face.vala
+index 48a1a30..fd6c02a 100644
+--- a/src/alarm-face.vala
++++ b/src/alarm-face.vala
+@@ -82,6 +82,7 @@ public class Face : Adw.Bin, Clocks.Clock {
+             });
+ 
+             row.remove_alarm.connect (() => {
++                ((Item) item).disable_wakeup ();
+                 alarms.remove ((Item) item);
+                 if (ring_time_toast != null && item == ring_time_toast_alarm) {
+                     ring_time_toast_alarm = null;
+@@ -123,6 +124,7 @@ public class Face : Adw.Bin, Clocks.Clock {
+     internal signal void ring (Item item);
+ 
+     private void connect_item (Item item) {
++        item.enable_wakeup ();
+         item.notify["time"].connect (() => {
+             sorted_alarms.sorter.changed (DIFFERENT);
+         });
+diff --git a/src/alarm-item.vala b/src/alarm-item.vala
+index 7b6735d..eb829d4 100644
+--- a/src/alarm-item.vala
++++ b/src/alarm-item.vala
+@@ -71,6 +71,11 @@ private class Item : Object, ContentItem {
+ 
+     public AlarmTime time { get; set; }
+     private GLib.DateTime? _ring_time;
++    private uint wakeup_id;
++    private bool wakeup_enabled;
++    private int sleep_inhibitor_fd = -1;
++    private uint sleep_inhibitor_timeout_id;
++    private uint idle_inhibitor_cookie;
+ 
+     [CCode (notify = false)]
+     public GLib.DateTime? ring_time {
+@@ -89,6 +94,112 @@ private class Item : Object, ContentItem {
+                 notify_property ("active");
+             }
+             notify_property ("ring-time");
++            schedule_wakeup ();
++        }
++    }
++
++    // Wake the system from suspend at the ring time. The clock ticks right
++    // after the resume and the alarm rings then.
++    private void schedule_wakeup () {
++        cancel_wakeup ();
++
++        if (!wakeup_enabled || _ring_time == null) {
++            return;
++        }
++
++        var now = new GLib.DateTime.now ();
++        var usecs = ((GLib.DateTime) _ring_time).difference (now);
++        if (usecs <= 0) {
++            return;
++        }
++
++        // Round up, the alarm only rings once its time has passed
++        var seconds = (ulong) (usecs / GLib.TimeSpan.SECOND) + 1;
++        debug ("Scheduling wakeup in %lu seconds", seconds);
++        try {
++            wakeup_id = Gm.wakeup_timeout_add_seconds_once_full (GLib.Priority.DEFAULT,
++                                                                 seconds,
++                                                                 on_wakeup_timeout);
++        } catch (GLib.Error e) {
++            warning ("Failed to schedule wakeup for alarm: %s", e.message);
++        }
++    }
++
++    // Only alarms in the alarm list wake the system: the setup dialog
++    // creates throwaway items for every change of the time, to look for
++    // duplicates.
++    public void enable_wakeup () {
++        wakeup_enabled = true;
++        schedule_wakeup ();
++    }
++
++    public void disable_wakeup () {
++        wakeup_enabled = false;
++        cancel_wakeup ();
++    }
++
++    private void cancel_wakeup () {
++        if (wakeup_id > 0) {
++            GLib.Source.remove (wakeup_id);
++            wakeup_id = 0;
++        }
++    }
++
++    private void on_wakeup_timeout () {
++        debug ("Wakeup timer for alarm fired");
++        wakeup_id = 0;
++
++        // Keep the system awake until the alarm rings
++        inhibit_sleep ();
++        if (sleep_inhibitor_timeout_id > 0) {
++            GLib.Source.remove (sleep_inhibitor_timeout_id);
++        }
++        sleep_inhibitor_timeout_id = GLib.Timeout.add_seconds (90, () => {
++            sleep_inhibitor_timeout_id = 0;
++            if (state != State.RINGING) {
++                uninhibit_sleep ();
++            }
++            return GLib.Source.REMOVE;
++        });
++    }
++
++    // Block suspend through logind, so that nothing suspends the system
++    // while the alarm rings.
++    private void inhibit_sleep () {
++        if (sleep_inhibitor_fd >= 0) {
++            return;
++        }
++
++        try {
++            var bus = GLib.Bus.get_sync (GLib.BusType.SYSTEM);
++            GLib.UnixFDList? fds;
++            var reply = bus.call_with_unix_fd_list_sync ("org.freedesktop.login1",
++                                                         "/org/freedesktop/login1",
++                                                         "org.freedesktop.login1.Manager",
++                                                         "Inhibit",
++                                                         new GLib.Variant ("(ssss)", "sleep", "Clocks", "Alarm", "block"),
++                                                         new GLib.VariantType ("(h)"),
++                                                         GLib.DBusCallFlags.NONE,
++                                                         -1,
++                                                         null,
++                                                         out fds);
++            int32 handle;
++            reply.get ("(h)", out handle);
++            sleep_inhibitor_fd = ((GLib.UnixFDList) fds).get (handle);
++        } catch (GLib.Error e) {
++            warning ("Failed to block suspend for alarm: %s", e.message);
++        }
++    }
++
++    private void uninhibit_sleep () {
++        if (sleep_inhibitor_timeout_id > 0) {
++            GLib.Source.remove (sleep_inhibitor_timeout_id);
++            sleep_inhibitor_timeout_id = 0;
++        }
++
++        if (sleep_inhibitor_fd >= 0) {
++            GLib.FileUtils.close (sleep_inhibitor_fd);
++            sleep_inhibitor_fd = -1;
+         }
+     }
+ 
+@@ -121,6 +232,13 @@ private class Item : Object, ContentItem {
+ 
+             if (prev_state == State.RINGING) {
+                 bell.stop ();
++
++                var app = (Clocks.Application) GLib.Application.get_default ();
++                if (idle_inhibitor_cookie > 0) {
++                    app.uninhibit (idle_inhibitor_cookie);
++                    idle_inhibitor_cookie = 0;
++                }
++                uninhibit_sleep ();
+             }
+ 
+             if (_state == State.RINGING) {
+@@ -198,7 +316,8 @@ private class Item : Object, ContentItem {
+         bell = new Utils.Bell (sound_file);
+         notification = new GLib.Notification (_("Alarm"));
+         notification.set_body (name);
+-        notification.set_priority (HIGH);
++        // Urgent, so that the shell turns the screen on for a ringing alarm
++        notification.set_priority (URGENT);
+         notification.add_button (_("Stop"), "app.stop-alarm::".concat (id));
+         notification.add_button (_("Snooze"), "app.snooze-alarm::".concat (id));
+     }
+@@ -238,6 +357,12 @@ private class Item : Object, ContentItem {
+ 
+     private void ring () {
+         var app = (Clocks.Application) GLib.Application.get_default ();
++        inhibit_sleep ();
++        if (idle_inhibitor_cookie == 0) {
++            idle_inhibitor_cookie = app.inhibit (null,
++                                                 Gtk.ApplicationInhibitFlags.IDLE | Gtk.ApplicationInhibitFlags.SUSPEND,
++                                                 _("Alarm ringing"));
++        }
+         app.send_notification ("alarm-clock-elapsed", notification);
+         bell.ring ();
+     }
+-- 
+2.43.0
+

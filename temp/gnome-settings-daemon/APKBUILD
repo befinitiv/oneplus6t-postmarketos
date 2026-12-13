@@ -4,7 +4,7 @@
 maintainer="team/gnome <achill@achill.org>"
 pkgname=gnome-settings-daemon
 pkgver=51.1
-pkgrel=100
+pkgrel=101
 pkgdesc="GNOME settings daemon"
 url="https://gitlab.gnome.org/GNOME/gnome-settings-daemon"
 arch="all"
@@ -56,6 +56,7 @@ subpackages="
 source="https://download.gnome.org/sources/gnome-settings-daemon/${pkgver%.*}/gnome-settings-daemon-$pkgver.tar.xz
 	desktop-files.patch
 	power-keep-the-screen-off-after-resume-if-it-was-blanked.patch
+	power-turn-the-screen-on-for-wake-requests-after-a-refused-suspend.patch
 	"
 
 build() {
@@ -80,4 +81,5 @@ sha512sums="
 2e697359bcc875c6912d4a55ee41a402320cdea470e3ba64c3355ed4656e4862e38ab899bb19eab15ffc9735bc531a16d90d409df4d765b2a17c774bcc4258ca  gnome-settings-daemon-51.1.tar.xz
 d39388615fa253d2b062289a40fb87dd707d1401e39463274b62db44bb99d20d06a8d53879e25e00b173986f647ad33bad06c22bba34e361af7bc00c233731f1  desktop-files.patch
 a7fef53e1fdf19c0d69dd8a5e282f6efa4d7115b9987ff29d6a5a1bee4b3c637dc4aa4f71d11a88e3ab38ce03f5d1c3c852627ef20bd1e3d584b4b958ae00b8d  power-keep-the-screen-off-after-resume-if-it-was-blanked.patch
+da711ed5d466e29724ac5cff24d87c9fd83f9767e1c75d216fda7051e3eb2814182d27380158b2f7c158d56a46e847e4a58a910d56a96a572ac7d6545e9b8d7c  power-turn-the-screen-on-for-wake-requests-after-a-refused-suspend.patch
 "

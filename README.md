@@ -17,7 +17,8 @@ official postmarketOS project and has not been reviewed upstream.
 | `temp/libcamera` | 99990.7.2-r22 | Autofocus and image quality in the software ISP, tuning files, and focus motors that are only powered while a camera streams |
 | `temp/snapshot` | 51.0-r103 | Snapshot camera app that uses the full field of view, follows rotation, records smoothly, takes pictures with the volume keys and opens captures in the image viewer |
 | `temp/calls` | 51.1-r101 | Pick earpiece, speaker or Bluetooth headset in the call screen |
-| `temp/gnome-settings-daemon` | 51.1-r100 | The screen stays off when the phone wakes without the user |
+| `temp/gnome-settings-daemon` | 51.1-r101 | The screen stays off when the phone wakes without the user, and turns on for alarms and calls after a refused suspend |
+| `temp/gnome-clocks` | 51.0-r102 | Alarms wake the phone from suspend and turn the screen on |
 | `temp/phoc` | 0.59.0-r101 | Screen rotation turns the old picture into the new orientation instead of blanking the screen |
 | `extra-repos/systemd/phosh` | 0.59.0-r104 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck, the volume keys as camera shutter, picking earpiece, speaker or Bluetooth headset in the call screen, a screen that stays off when the phone wakes without the user, and a screen that turns on for incoming calls |
 
@@ -484,6 +485,43 @@ never suspend. The kernel now reports the battery as discharging whenever
 current flows out of it, and full only otherwise; after unplugging, UPower
 reports the phone on battery straight away.
 
+### Alarms
+
+GNOME Clocks (51) only rang an alarm if the phone happened to be awake at
+that time: it schedules nothing that wakes the phone, and it did not even run
+in the background. `temp/gnome-clocks` adds both:
+
+- A wakeup timer for each alarm, based on Guido Günther's upstream merge
+  request [!344](https://gitlab.gnome.org/GNOME/gnome-clocks/-/merge_requests/344)
+  (not merged yet): Clocks arms a `CLOCK_BOOTTIME_ALARM` timer through
+  gmobile, which takes the phone out of suspend at the alarm time. Only alarms
+  in the alarm list arm one: the dialog for setting an alarm creates a
+  throwaway alarm for every turn of the hour or minute wheel, to look for
+  duplicates, and each of these armed a timer of its own at first.
+- From that wakeup until the alarm has rung, and while it rings, Clocks
+  blocks suspend through logind, so that `wake-resuspend` or GNOME do not put
+  the phone back to sleep, and it keeps the screen from going idle.
+- The alarm notification is sent as urgent: GLib sends a "high" priority
+  notification with normal urgency, and Phosh only turns the screen on for
+  critical ones.
+- A background mode (`-b`, a patch postmarketOS carried before), started at
+  login by the `gnome-clocks.service` user unit of `gnome-clocks-systemd`.
+  The package adds a drop-in that grants the unit `CAP_WAKE_ALARM` (the
+  systemd user manager already holds it, so no file capabilities are needed)
+  and restarts it if it quits, and it lets D-Bus activation start Clocks
+  through the unit, so that it always runs with the capability.
+
+The screen still stayed off when GNOME's suspend had been refused before the
+alarm: gnome-settings-daemon then stays in its "sleep" idle state and ignored
+the shell's request to wake the screen, which it only accepts from the "dim"
+and "blank" states. `temp/gnome-settings-daemon` accepts it from "sleep" too
+and goes back to a blank screen afterwards. This also helps calls that come
+in while a program blocks suspend.
+
+Tested: with the screen turned off by the power key, the phone suspended
+after 3 minutes, Clocks woke it 1.8 seconds after the alarm time, the alarm
+rang and the screen turned on.
+
 ## Bluetooth audio
 
 `extras/bluetooth-audio/` (needs PipeWire, see [Calls](#calls)):
@@ -665,6 +703,7 @@ pmbootstrap build --arch aarch64 libcamera
 pmbootstrap build --arch aarch64 snapshot
 pmbootstrap build --arch aarch64 calls
 pmbootstrap build --arch aarch64 gnome-settings-daemon
+pmbootstrap build --arch aarch64 gnome-clocks
 pmbootstrap build --arch aarch64 phosh
 pmbootstrap build --arch aarch64 phoc
 pmbootstrap build --arch aarch64 alsa-ucm-conf-sdm845
