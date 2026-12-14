@@ -1,0 +1,62 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] Bluetooth: hci_event: announce connections encrypted during setup
+
+A car kit (Alpine, "MB Bluetooth") authenticates and encrypts the link
+while its connection is set up: the link key request comes before Connect
+Complete, which reports encryption enabled. hci_conn_complete_evt() then
+calls hci_encrypt_cfm(), which moves the connection from BT_CONFIG to
+BT_CONNECTED before the remote features arrive, so
+hci_remote_features_evt() skipped the remote name request. Its
+completion is what sends MGMT Device Connected, so bluetoothd never
+learned about the connection ("Authorization request for non-connected
+device"), and the A2DP and HFP connections the car opened afterwards
+failed.
+
+Request the name for such connections as well.
+---
+--- a/net/bluetooth/hci_event.c
++++ b/net/bluetooth/hci_event.c
+@@ -3715,6 +3715,31 @@
+ 	hci_dev_unlock(hdev);
+ }
+ 
++/* An incoming connection whose link was encrypted while it was set up (the
++ * remote's link key request came before Connect Complete) is completed by
++ * hci_encrypt_cfm() before the remote features arrive. The features handler
++ * then skipped the name request, whose completion announces the connection
++ * to user space: bluetoothd never learned about the connection, and profiles
++ * the remote connected afterwards (A2DP, HFP) failed. Request the name for
++ * such connections too.
++ */
++static void hci_conn_request_name_late(struct hci_dev *hdev,
++				       struct hci_conn *conn, u8 status)
++{
++	struct hci_cp_remote_name_req cp;
++
++	if (status || conn->type != ACL_LINK || conn->state != BT_CONNECTED ||
++	    test_bit(HCI_CONN_MGMT_CONNECTED, &conn->flags))
++		return;
++
++	bt_dev_dbg(hdev, "requesting name of %pMR late", &conn->dst);
++
++	memset(&cp, 0, sizeof(cp));
++	bacpy(&cp.bdaddr, &conn->dst);
++	cp.pscan_rep_mode = 0x02;
++	hci_send_cmd(hdev, HCI_OP_REMOTE_NAME_REQ, sizeof(cp), &cp);
++}
++
+ static void hci_remote_features_evt(struct hci_dev *hdev, void *data,
+ 				    struct sk_buff *skb)
+ {
+@@ -3732,8 +3757,10 @@
+ 	if (!ev->status)
+ 		memcpy(conn->features[0], ev->features, 8);
+ 
+-	if (conn->state != BT_CONFIG)
++	if (conn->state != BT_CONFIG) {
++		hci_conn_request_name_late(hdev, conn, ev->status);
+ 		goto unlock;
++	}
+ 
+ 	if (!ev->status && lmp_ext_feat_capable(hdev) &&
+ 	    lmp_ext_feat_capable(conn)) {

@@ -12,7 +12,7 @@ official postmarketOS project and has not been reviewed upstream.
 
 | Recipe | Version | What it changes |
 |---|---|---|
-| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r80 | Bluetooth headsets in calls, kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls, cameras missing after some boots, calls and SMS waking the phone, votes that kept the SoC out of its sleep states, and a battery that reported full while discharging |
+| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r81 | Bluetooth headsets in calls, kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls, cameras missing after some boots, calls and SMS waking the phone, votes that kept the SoC out of its sleep states, a battery that reported full while discharging, and car kits that connected without sound |
 | `device/community/alsa-ucm-conf-sdm845` | 3-r4 | The loudspeaker and Bluetooth headsets as call outputs |
 | `temp/libcamera` | 99990.7.2-r22 | Autofocus and image quality in the software ISP, tuning files, and focus motors that are only powered while a camera streams |
 | `temp/snapshot` | 51.0-r103 | Snapshot camera app that uses the full field of view, follows rotation, records smoothly, takes pictures with the volume keys and opens captures in the image viewer |
@@ -629,6 +629,17 @@ the development tree): narrowband cannot carry it and it stays silent, over
 mSBC it is audible, and a 440 Hz tone sounds clearer. A real call over
 mSBC had sound on the headset after every switch between headset,
 earpiece and speaker.
+
+### Car kits
+
+A car kit (an Alpine unit) connected but played no music, and calls did not
+go through it. It encrypts the link while the connection is still being set
+up. The kernel then marked the connection as complete before it had read the
+car's features, skipped the name request, and so never told bluetoothd that
+the car was connected (bluetoothd logged "Authorization request for
+non-connected device!?"). The music and hands-free connections the car opened
+next timed out. The kernel now also requests the name for such connections,
+which announces them to bluetoothd. It works with the stock bluez.
 
 ## Location
 
