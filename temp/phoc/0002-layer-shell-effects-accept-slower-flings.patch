@@ -1,0 +1,18 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] layer-shell-effects: accept slower flings
+
+Closing the quick settings with a flick up needed 1500 px/s, about two
+screen heights per second on a phone, so relaxed flicks were ignored.
+Accept flings from 600 px/s.
+---
+--- a/src/layer-shell-effects.c
++++ b/src/layer-shell-effects.c
+@@ -20,7 +20,7 @@
+ #define DRAG_ACCEPT_THRESHOLD_DISTANCE 16
+ #define DRAG_REJECT_THRESHOLD_DISTANCE 24
+ #define SLIDE_ANIM_DURATION_MS 300 /* ms */
+-#define FLING_V_MIN 1500
++#define FLING_V_MIN 600
+ 
+ typedef enum {
+   PHOC_LAYER_SHELL_EFFECT_DRAG_FROM_TOP = (ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |

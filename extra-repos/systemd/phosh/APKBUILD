@@ -7,7 +7,7 @@ maintainer="Stefan Hansson <newbyte@postmarketos.org>"
 pkgname=phosh
 _pkgver=0.59.0
 pkgver=9999$_pkgver
-pkgrel=104
+pkgrel=105
 pkgdesc="Wayland shell for GNOME on mobile devices"
 # armhf: blocked by gnome-shell-schemas
 arch="all !armhf"
@@ -92,6 +92,7 @@ source="https://sources.phosh.mobi/releases/phosh/phosh-${_pkgver/_/.}.tar.xz
 	0008-libcall-ui-pick-earpiece-speaker-or-headset-during-calls.patch
 	0009-screen-saver-manager-do-not-turn-the-screen-on-for-every-resume.patch
 	0010-calls-manager-turn-the-screen-on-for-incoming-calls.patch
+	0011-make-closing-the-quick-settings-and-apps-take-less-swiping.patch
 	"
 builddir="$srcdir/$pkgname-${_pkgver/_/.}"
 somask="libphoshsearch.so"
@@ -155,4 +156,5 @@ efb322c7c3fd4a9e49d82ddf09a34b1748228182db29e9919df53e61d4e134a8ca3793461e181e40
 78d155b192725dc0edfa4c9aa696e6814b3359aae612cdc197b4a98294bc10ae08d0a41ffe043f879a8df0da6624c598d8f798adf16657350f9a6bd03c01acca  0008-libcall-ui-pick-earpiece-speaker-or-headset-during-calls.patch
 be9acaf958ed89bbc04ee9b2f5bee98f9536fd3c2ef51e1ed5f073a231d9945ae24e489a06dc0f9c36dc06b4b85586ab6c293e51712ae0216295f2b1b9ae1df9  0009-screen-saver-manager-do-not-turn-the-screen-on-for-every-resume.patch
 7306691d157dff801fc83e53da21ffc82f387ce519d9e3c4222cc4e3df681c717c04788bccb26db82cbe3e2afe22c585a646691d90d0dba7cef8244a19fd53e7  0010-calls-manager-turn-the-screen-on-for-incoming-calls.patch
+f0007a36f3f4dd51a80662e0b366e85939b30a0b0ec85b8bf88a110cd568343489086265bb7bc2571a6899f8de26196ebb3607fd2baa954ac756681287d4075d  0011-make-closing-the-quick-settings-and-apps-take-less-swiping.patch
 "

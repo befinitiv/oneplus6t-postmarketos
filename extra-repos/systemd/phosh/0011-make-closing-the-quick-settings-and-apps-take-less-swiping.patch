@@ -1,0 +1,33 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] Make closing the quick settings and apps take less swiping
+
+Dragging the quick settings closed needed 30% of its height and
+closing an app in the overview a long swipe; short swipes snapped back.
+Halve the top panel threshold and let the overview cards follow the
+finger faster, which also accepts slower flings.
+---
+--- a/src/top-panel.c
++++ b/src/top-panel.c
+@@ -42,7 +42,7 @@
+ #define CUSTOM_STATUS_ICONS_SCHEMA "mobi.phosh.shell.plugins"
+ #define CUSTOM_STATUS_ICONS_KEY "status-icons"
+ 
+-#define PHOSH_TOP_PANEL_DRAG_THRESHOLD 0.3
++#define PHOSH_TOP_PANEL_DRAG_THRESHOLD 0.15
+ 
+ #define MAX_TWO_COLUMN_HEIGHT 800
+ 
+--- a/src/swipe-away-bin.c
++++ b/src/swipe-away-bin.c
+@@ -440,7 +440,10 @@
+ {
+   PhoshSwipeAwayBin *self = PHOSH_SWIPE_AWAY_BIN (swipeable);
+ 
+-  return self->distance;
++  /* Let a shorter swipe (and a slower fling) close a window: the card
++   * moves faster than the finger, and the swipe tracker decides on the
++   * progress, which grows faster over a shorter distance. */
++  return MAX (1, self->distance * 3 / 5);
+ }
+ 
+ 

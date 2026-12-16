@@ -19,8 +19,8 @@ official postmarketOS project and has not been reviewed upstream.
 | `temp/calls` | 51.1-r101 | Pick earpiece, speaker or Bluetooth headset in the call screen |
 | `temp/gnome-settings-daemon` | 51.1-r101 | The screen stays off when the phone wakes without the user, and turns on for alarms and calls after a refused suspend |
 | `temp/gnome-clocks` | 51.0-r102 | Alarms wake the phone from suspend and turn the screen on |
-| `temp/phoc` | 0.59.0-r101 | Screen rotation turns the old picture into the new orientation instead of blanking the screen |
-| `extra-repos/systemd/phosh` | 0.59.0-r104 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck, the volume keys as camera shutter, picking earpiece, speaker or Bluetooth headset in the call screen, a screen that stays off when the phone wakes without the user, and a screen that turns on for incoming calls |
+| `temp/phoc` | 0.59.0-r102 | Screen rotation turns the old picture into the new orientation instead of blanking the screen, and a slower flick closes the quick settings |
+| `extra-repos/systemd/phosh` | 0.59.0-r105 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck, the volume keys as camera shutter, picking earpiece, speaker or Bluetooth headset in the call screen, a screen that stays off when the phone wakes without the user, a screen that turns on for incoming calls, and a shorter swipe to close the quick settings or an app in the overview |
 
 ## Cameras
 

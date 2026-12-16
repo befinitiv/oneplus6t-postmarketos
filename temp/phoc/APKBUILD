@@ -5,7 +5,7 @@
 maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 pkgver=0.59.0
-pkgrel=101
+pkgrel=102
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="all"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -56,6 +56,7 @@ subpackages="
 options="!check" # Needs fullblown EGL
 source="https://sources.phosh.mobi/releases/phoc/phoc-${pkgver/_/.}.tar.xz
 	0001-output-animate-transform-changes-instead-of-blanking-the-screen.patch
+	0002-layer-shell-effects-accept-slower-flings.patch
 	"
 replaces="wlroots-phosh"
 builddir="$srcdir/$pkgname-${pkgver/_/.}"
@@ -113,4 +114,5 @@ schemas() {
 sha512sums="
 da310971e1fc24e20433e7392e63d436b6acf3d87d9fa9857e1a9acd99abaf58b91f2bdfa7e48d8aa2a51b3a39c795d538e9fe1610b4abcaf6855d5aaa67c954  phoc-0.59.0.tar.xz
 a62c28d85696a06a40932d6278e083092a5ca82a3bcf81604fdbe1266a2e1be38b2e86f763c4bc2238281ec29cf07a38fffdeb046d73da57a7d5f07175dd75f1  0001-output-animate-transform-changes-instead-of-blanking-the-screen.patch
+27dc19b2fac45724382f5268aaa0333beeacf559cb69623b2172b0065c70d828df1e9f75af077c20d7e78e68a3b2d2400a25824132bb8db04d1f4ec29a9a8474  0002-layer-shell-effects-accept-slower-flings.patch
 "
