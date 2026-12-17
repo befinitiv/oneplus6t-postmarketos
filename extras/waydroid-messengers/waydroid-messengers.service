@@ -1,0 +1,11 @@
+[Unit]
+Description=Start messenger apps in Waydroid in the background
+After=waydroid-container.service
+
+[Service]
+ExecStart=/usr/local/bin/waydroid-messengers
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

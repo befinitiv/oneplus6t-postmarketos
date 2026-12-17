@@ -1,0 +1,64 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] home: Show the app grid when a window closes during the fold
+
+A window that is mapped and closed again right away (Waydroid creates
+one when its session starts) folds the home and asks to unfold it again
+before the compositor reported the fold animation. Home and drag
+surface still had the unfolded state then, dropped the unfold request
+as a no-op, and the home ended up folded with no window open, showing
+just the wallpaper. Let the drag surface remember the state last asked
+for and only skip a request when it matches that and the current state;
+the home passes every request on.
+---
+diff --color -ru a/src/drag-surface.c b/src/drag-surface.c
+--- a/src/drag-surface.c
++++ b/src/drag-surface.c
+@@ -57,6 +57,8 @@
+   int                                      margin_unfolded;
+   double                                   threshold;
+   PhoshDragSurfaceState                    drag_state;
++  /* The state last asked for, by us or the compositor's drag end */
++  PhoshDragSurfaceState                    requested_state;
+   PhoshDragSurfaceDragMode                 drag_mode;
+   guint                                    drag_handle;
+   guint                                    exclusive;
+@@ -153,6 +155,8 @@
+ 
+   priv = phosh_drag_surface_get_instance_private (self);
+ 
++  priv->requested_state = state;
++
+   if (state == priv->drag_state)
+     return;
+ 
+@@ -485,9 +489,13 @@
+   g_return_if_fail (PHOSH_IS_DRAG_SURFACE (self));
+   priv = phosh_drag_surface_get_instance_private (self);
+ 
+-  if (priv->drag_state == state)
++  /* The compositor might not have told us yet about a slide to the other
++   * state that we asked for, so only skip when nothing else was asked for */
++  if (priv->drag_state == state && priv->requested_state == state)
+     return;
+ 
++  priv->requested_state = state;
++
+   switch (state) {
+   case PHOSH_DRAG_SURFACE_STATE_FOLDED:
+     drag_state = ZPHOC_DRAGGABLE_LAYER_SURFACE_V1_DRAG_END_STATE_FOLDED;
+diff --color -ru a/src/home.c b/src/home.c
+--- a/src/home.c
++++ b/src/home.c
+@@ -1345,8 +1345,10 @@
+ 
+   g_return_if_fail (PHOSH_IS_HOME (self));
+ 
+-  if (self->state == state)
+-    return;
++  /* No check for self->state == state: it only changes once the compositor
++   * reports the slide, so a window that opens and closes again right away
++   * would leave the home folded with no window open. The drag surface
++   * skips requests that change nothing. */
+ 
+   /* User drags prevent the state change, compositor driven animations don't */
+   if (drag_state == PHOSH_DRAG_SURFACE_STATE_DRAGGED)

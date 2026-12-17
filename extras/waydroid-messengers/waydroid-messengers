@@ -1,0 +1,39 @@
+#!/bin/sh
+# Start messenger apps in Waydroid in the background after each Android boot,
+# and exempt them from Android's battery saving (doze, app standby,
+# background restrictions), so they keep their connection and receive
+# messages without being opened first. Also keeps Android awake, as Waydroid
+# freezes the container when Android goes to sleep.
+#
+# Packages: WAYDROID_MESSENGERS (space separated), default WhatsApp and Molly (Signal).
+
+PKGS=${WAYDROID_MESSENGERS:-"com.whatsapp im.molly.app"}
+done_for=""
+
+sh_in() {
+	timeout 60 waydroid shell -- sh -c "$1" 2>/dev/null
+}
+
+while true; do
+	# the Android boot to act on: system_server's PID changes with every boot
+	boot=$(sh_in 'test "$(getprop sys.boot_completed)" = 1 && pidof system_server')
+	if [ -n "$boot" ] && [ "$boot" != "$done_for" ]; then
+		# Android's screen timeout puts it to sleep after a minute without
+		# a window, and Waydroid then freezes the whole container, so no
+		# app can receive anything. Keep the (virtual) screen on.
+		sh_in "svc power stayon true
+			settings put system screen_off_timeout 2147483647"
+		for p in $PKGS; do
+			sh_in "pm path $p >/dev/null" || continue
+			sh_in "dumpsys deviceidle whitelist +$p >/dev/null
+				cmd appops set $p RUN_ANY_IN_BACKGROUND allow
+				cmd appops set $p RUN_IN_BACKGROUND allow
+				am set-inactive $p false
+				am set-standby-bucket $p active
+				am broadcast -f 32 -a android.intent.action.BOOT_COMPLETED -p $p >/dev/null"
+			echo "started $p in the background"
+		done
+		done_for=$boot
+	fi
+	sleep 30
+done

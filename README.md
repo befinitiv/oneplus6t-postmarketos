@@ -20,7 +20,7 @@ official postmarketOS project and has not been reviewed upstream.
 | `temp/gnome-settings-daemon` | 51.1-r101 | The screen stays off when the phone wakes without the user, and turns on for alarms and calls after a refused suspend |
 | `temp/gnome-clocks` | 51.0-r102 | Alarms wake the phone from suspend and turn the screen on |
 | `temp/phoc` | 0.59.0-r102 | Screen rotation turns the old picture into the new orientation instead of blanking the screen, and a slower flick closes the quick settings |
-| `extra-repos/systemd/phosh` | 0.59.0-r105 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck, the volume keys as camera shutter, picking earpiece, speaker or Bluetooth headset in the call screen, a screen that stays off when the phone wakes without the user, a screen that turns on for incoming calls, and a shorter swipe to close the quick settings or an app in the overview |
+| `extra-repos/systemd/phosh` | 0.59.0-r107 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck, the volume keys as camera shutter, picking earpiece, speaker or Bluetooth headset in the call screen, a screen that stays off when the phone wakes without the user, a screen that turns on for incoming calls,, a shorter swipe to close the quick settings or an app in the overview, and the app grid staying open when a window opens and closes right away (Waydroid at session start) |
 
 ## Cameras
 
@@ -675,6 +675,39 @@ sudo install -m 0644 extras/waydroid-location/waydroid-location-bridge.service /
 sudo install -m 0644 extras/waydroid-location/90-waydroid-location-bridge.conf /etc/geoclue/conf.d/
 sudo systemctl restart geoclue
 sudo systemctl enable --now waydroid-location-bridge
+```
+
+## Messengers in Waydroid
+
+WhatsApp and Molly (a Signal client, linked to the Signal account as a
+secondary device) run as Android apps in Waydroid, and they did not start
+until they were opened after a boot. `extras/waydroid-messengers/` starts
+them in the background after every Android boot and exempts them from
+Android's battery saving (doze, app standby, background restrictions), so
+they receive messages without being opened first. Set `WAYDROID_MESSENGERS`
+in the service for other apps.
+
+Android itself also has to boot at login: Waydroid's autostart entry
+`waydroid-session.desktop` is marked to be skipped under systemd, but no
+systemd unit replaces it, so the session only started when an app was
+opened. `waydroid-session.service` starts it with the graphical session.
+
+Android also goes to sleep when its 60 s screen timeout runs out, and
+Waydroid then freezes the whole container, so the messengers received
+nothing until an app was opened again. The script keeps Android's virtual
+screen on (`svc power stayon true`). Multi-window mode keeps Android's home
+screen from opening as an empty window when the session starts:
+`waydroid prop set persist.waydroid.multi_windows true` (as the user, with
+the session running; it is kept in Android's data).
+Waydroid still maps and closes a window right after the session starts,
+which left Phosh's home folded on the bare wallpaper; phosh r107 fixes that.
+
+```sh
+sudo install -m 0755 extras/waydroid-messengers/waydroid-messengers /usr/local/bin/
+sudo install -m 0644 extras/waydroid-messengers/waydroid-messengers.service /etc/systemd/system/
+sudo systemctl enable --now waydroid-messengers
+install -Dm 0644 extras/waydroid-messengers/waydroid-session.service ~/.config/systemd/user/waydroid-session.service
+systemctl --user enable waydroid-session
 ```
 
 ## Waydroid after a boot from charging

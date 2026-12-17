@@ -1,0 +1,13 @@
+[Unit]
+Description=Waydroid session (its autostart entry is skipped under systemd)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/waydroid session start
+ExecStop=/usr/bin/waydroid session stop
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=graphical-session.target
