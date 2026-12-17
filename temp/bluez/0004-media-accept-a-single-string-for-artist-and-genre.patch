@@ -1,0 +1,27 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] media: accept a single string for artist and genre
+
+NewPipe on the Android translation layer sends xesam:artist as a
+string instead of a list of strings. RegisterPlayer then failed with
+"Invalid arguments", so a car kit could neither see nor control the
+player. Accept a single string as a list with one entry.
+---
+--- a/profiles/audio/media.c
++++ b/profiles/audio/media.c
+@@ -2521,6 +2521,16 @@
+ 	DBusMessageIter array;
+ 	const char *value;
+ 
++	/* MPRIS specifies a list of strings, but some players (NewPipe on
++	 * the Android translation layer) send a single string: accept it
++	 * instead of rejecting the whole player.
++	 */
++	if (dbus_message_iter_get_arg_type(iter) == DBUS_TYPE_STRING) {
++		dbus_message_iter_get_basic(iter, &value);
++		set_metadata(mp, key, value);
++		return TRUE;
++	}
++
+ 	if (dbus_message_iter_get_arg_type(iter) != DBUS_TYPE_ARRAY)
+ 		return FALSE;
+ 

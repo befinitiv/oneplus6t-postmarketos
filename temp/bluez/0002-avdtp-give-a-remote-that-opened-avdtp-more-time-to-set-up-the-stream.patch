@@ -1,0 +1,62 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] avdtp: give a remote that opened AVDTP more time to set up the stream
+
+When the remote opens the signalling channel, we start setting up the
+stream ourselves if it is idle for DISCONNECT_TIMEOUT (1 s). A car kit
+paused for more than a second after its Discover while it was busy with
+HFP, our Discover went out in the middle of its setup, and it stalled
+for good with HFP only. Wait 5 s in that case. The 1 s idle disconnect
+of other sessions is unchanged.
+---
+--- a/\1
++++ qb/profiles/audio/avdtp.c	2026-12-11 20:37:53.751546507 +0100
+@@ -79,6 +79,13 @@
+ #define SUSPEND_TIMEOUT 10
+ #define ABORT_TIMEOUT 2
+ #define DISCONNECT_TIMEOUT 1
++/*
++ * How long a remote that opened the signalling channel may pause before we
++ * set up the stream ourselves. Car kits pause for more than a second after
++ * their Discover (they are busy with HFP), and a Discover from us in that
++ * pause stalled one for good.
++ */
++#define REMOTE_SETUP_TIMEOUT 5
+ #define START_TIMEOUT 1
+ 
+ #if __BYTE_ORDER == __LITTLE_ENDIAN
+@@ -1224,14 +1231,23 @@
+ 	return FALSE;
+ }
+ 
++static unsigned int disconnect_timer_secs(struct avdtp *session)
++{
++	if (session->stream_setup && session->dc_timeout &&
++			session->dc_timeout < REMOTE_SETUP_TIMEOUT)
++		return REMOTE_SETUP_TIMEOUT;
++
++	return session->dc_timeout;
++}
++
+ static void set_disconnect_timer(struct avdtp *session)
+ {
+ 	/* Take a ref while disconnect timer is active */
+ 	avdtp_ref(session);
+ 
+-	DBG("timeout %d", session->dc_timeout);
++	DBG("timeout %d", disconnect_timer_secs(session));
+ 
+-	session->dc_timer = timeout_add_seconds(session->dc_timeout,
++	session->dc_timer = timeout_add_seconds(disconnect_timer_secs(session),
+ 						disconnect_timeout,
+ 						session, NULL);
+ }
+@@ -2098,7 +2114,8 @@
+ 	/* Reset disconnect timer if command is received */
+ 	if (session->dc_timer) {
+ 		timeout_remove(session->dc_timer);
+-		session->dc_timer = timeout_add_seconds(session->dc_timeout,
++		session->dc_timer = timeout_add_seconds(
++						disconnect_timer_secs(session),
+ 						disconnect_timeout,
+ 						session, NULL);
+ 	}

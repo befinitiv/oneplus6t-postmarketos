@@ -20,6 +20,7 @@ official postmarketOS project and has not been reviewed upstream.
 | `temp/gnome-settings-daemon` | 51.1-r101 | The screen stays off when the phone wakes without the user, and turns on for alarms and calls after a refused suspend |
 | `temp/gnome-clocks` | 51.0-r102 | Alarms wake the phone from suspend and turn the screen on |
 | `temp/phoc` | 0.59.0-r102 | Screen rotation turns the old picture into the new orientation instead of blanking the screen, and a slower flick closes the quick settings |
+| `temp/bluez` | 5.88-r104 | Car kits that reconnect get music as well as calls, and their display and buttons control the player that is playing |
 | `extra-repos/systemd/phosh` | 0.59.0-r107 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck, the volume keys as camera shutter, picking earpiece, speaker or Bluetooth headset in the call screen, a screen that stays off when the phone wakes without the user, a screen that turns on for incoming calls,, a shorter swipe to close the quick settings or an app in the overview, and the app grid staying open when a window opens and closes right away (Waydroid at session start) |
 
 ## Cameras
@@ -589,6 +590,12 @@ add it:
   sound card's Bluetooth call sink, would do nothing: the helper passes
   that volume on to the headset's sink, which PipeWire sends to the
   headset, and the headset's own buttons back to the phone.
+  For two minutes after a call it moves the default output and input off
+  the sound card's call devices (the call stack makes them the default, and
+  then nothing is heard), and reselects HiFi if a call device outlives its
+  profile. A car kit that connects hands-free before A2DP stays on the
+  hands-free profile; without a call it is switched to A2DP after 3 s, so
+  music does not play over the narrowband call link.
 - `calls` and `phosh`: their call screens (both use a copy of libcall-ui)
   replace the speaker button with an output button while a headset is
   connected. It shows the current output and opens a menu with Earpiece,
@@ -639,7 +646,20 @@ car's features, skipped the name request, and so never told bluetoothd that
 the car was connected (bluetoothd logged "Authorization request for
 non-connected device!?"). The music and hands-free connections the car opened
 next timed out. The kernel now also requests the name for such connections,
-which announces them to bluetoothd. It works with the stock bluez.
+which announces them to bluetoothd.
+
+`temp/bluez` fixes what came after that:
+
+- When the car reconnects, it opens hands-free and then sets up A2DP
+  itself. bluez started its own A2DP setup 2 s after hands-free and, when
+  that crossed the car's, the car stalled with hands-free only. bluez now
+  waits 6 s like Android, and while the car has the A2DP signalling channel
+  open, up to 10 s more for the car's own setup.
+- The car's display and buttons controlled the first registered player,
+  with `mpris-proxy` often an idle audio player instead of the one that was
+  playing. bluez now addresses the player that starts playing.
+- NewPipe sends the artist as a single string; bluez rejected the player,
+  so the car could neither show nor control it.
 
 ## Location
 

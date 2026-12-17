@@ -1,0 +1,83 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] avrcp: address the player that is playing
+
+Remote controllers got the first registered player and kept it. With
+mpris-proxy every MPRIS player is registered, so a car kit showed and
+controlled an idle audio player left open instead of the browser that
+played, and its progress bar and buttons did nothing. Switch the
+addressed player to a player when it starts playing, and pick a playing
+player when a controller connects.
+---
+--- a/profiles/audio/avrcp.c
++++ b/profiles/audio/avrcp.c
+@@ -750,6 +750,41 @@
+ 	return size;
+ }
+ 
++static gboolean notify_addressed_player_changed(gpointer user_data);
++
++/* Make a player that starts playing the addressed player of all remote
++ * controllers. They were given the first registered player for good, so a
++ * car kit kept showing and controlling an idle player (an audio player left
++ * open) instead of the one playing (a browser that registered later).
++ */
++static void target_switch_player(struct avrcp_player *player)
++{
++	struct avrcp_server *server = player->server;
++	bool switched = false;
++	GSList *l;
++
++	for (l = server->sessions; l; l = l->next) {
++		struct avrcp *session = l->data;
++		struct avrcp_data *target = session->target;
++
++		if (!target || target->player == player)
++			continue;
++
++		if (target->player)
++			target->player->sessions = g_slist_remove(
++					target->player->sessions, session);
++
++		target->player = player;
++		player->sessions = g_slist_append(player->sessions, session);
++		switched = true;
++	}
++
++	if (switched) {
++		DBG("addressed player is now %u", player->id);
++		notify_addressed_player_changed(player);
++	}
++}
++
+ void avrcp_player_event(struct avrcp_player *player, uint8_t id,
+ 							const void *data)
+ {
+@@ -759,6 +794,10 @@
+ 	uint16_t size;
+ 	GSList *l;
+ 
++	if (id == AVRCP_EVENT_STATUS_CHANGED && data &&
++				strcasecmp(data, "playing") == 0)
++		target_switch_player(player);
++
+ 	if (player->sessions == NULL)
+ 		return;
+ 
+@@ -4309,6 +4348,17 @@
+ 	btd_service_connecting_complete(service, 0);
+ 
+ 	player = g_slist_nth_data(server->players, 0);
++	/* prefer a player that is playing */
++	for (GSList *l = server->players; l; l = l->next) {
++		struct avrcp_player *p = l->data;
++		const char *status = p->cb->get_status ?
++				p->cb->get_status(p->user_data) : NULL;
++
++		if (status && strcasecmp(status, "playing") == 0) {
++			player = p;
++			break;
++		}
++	}
+ 	if (player != NULL) {
+ 		int8_t init_volume;
+ 		target->player = player;

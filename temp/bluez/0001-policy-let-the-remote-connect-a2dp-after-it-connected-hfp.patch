@@ -1,0 +1,154 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] policy: let the remote set up A2DP after it connected HFP
+
+When a car kit reconnects, it opens HFP and a few seconds later the
+AVDTP signalling channel, sends a Discover and continues with its own
+stream setup. The policy connected A2DP from our side 2 s after the
+remote HFP connect. When that happened after the car had opened AVDTP,
+our Discover went out in the middle of the car's setup and the car
+stalled for good: it answered neither our Discover nor continued its
+own, so it ended up with HFP only.
+
+Wait 6 s like Android when the remote initiated HFP, and while the
+remote has the AVDTP signalling channel open without a stream, wait for
+it for up to 10 s more before connecting A2DP ourselves.
+---
+--- a/\1
++++ pb/plugins/policy.c	2026-12-11 20:24:16.697288664 +0100
+@@ -33,6 +33,7 @@
+ #include "src/btd.h"
+ #include "src/shared/timeout.h"
+ #include "src/shared/util.h"
++#include "profiles/audio/avdtp.h"
+ 
+ #define CONTROL_CONNECT_TIMEOUT 2
+ #define SOURCE_RETRY_TIMEOUT 2
+@@ -46,6 +47,20 @@
+ #define CT_RETRIES 1
+ #define TG_RETRIES CT_RETRIES
+ #define GRACE_TIMEOUT 2
++/*
++ * When the remote connected HFP/HSP itself, give it time to connect A2DP on
++ * its own before we try: car kits open A2DP 2-3 s after HFP, and a
++ * simultaneous connect from both sides fails (the remote refuses ours and its
++ * own then stalls). Android also waits 6 s.
++ */
++#define SINK_AFTER_REMOTE_HS_TIMEOUT 6
++/*
++ * While the remote has the AVDTP signalling channel open but no stream yet,
++ * it is setting up A2DP itself. A command from us in the middle of that
++ * (a Discover) stalled a car kit for good, so wait for it, up to
++ * SINK_REMOTE_SETUP_WAITS * SINK_RETRY_TIMEOUT seconds.
++ */
++#define SINK_REMOTE_SETUP_WAITS 5
+ 
+ struct reconnect_data {
+ 	struct btd_device *dev;
+@@ -94,6 +109,9 @@
+ 	unsigned int hs_timer;
+ 	uint8_t hs_retries;
+ 	unsigned int grace_timer;
++	unsigned int avdtp_cb_id;
++	bool avdtp_connected;
++	uint8_t sink_waits;
+ };
+ 
+ static struct reconnect_data *reconnect_find(struct btd_device *dev)
+@@ -195,9 +213,25 @@
+ 	if (data->grace_timer > 0)
+ 		timeout_remove(data->grace_timer);
+ 
++	if (data->avdtp_cb_id > 0)
++		avdtp_remove_state_cb(data->avdtp_cb_id);
++
+ 	g_free(data);
+ }
+ 
++static void policy_avdtp_state_cb(struct btd_device *dev,
++					struct avdtp *session,
++					avdtp_session_state_t old_state,
++					avdtp_session_state_t new_state,
++					void *user_data)
++{
++	struct policy_data *data = user_data;
++
++	data->avdtp_connected = new_state == AVDTP_SESSION_STATE_CONNECTED;
++	if (new_state == AVDTP_SESSION_STATE_DISCONNECTED)
++		data->sink_waits = 0;
++}
++
+ static struct policy_data *policy_get_data(struct btd_device *dev)
+ {
+ 	struct policy_data *data;
+@@ -208,6 +242,8 @@
+ 
+ 	data = g_new0(struct policy_data, 1);
+ 	data->dev = dev;
++	data->avdtp_cb_id = avdtp_add_state_cb(dev, policy_avdtp_state_cb,
++									data);
+ 
+ 	devices = g_slist_prepend(devices, data);
+ 
+@@ -324,25 +360,46 @@
+ 	struct btd_service *service;
+ 
+ 	data->sink_timer = 0;
+-	data->sink_retries++;
+ 
+ 	service = btd_device_get_service(data->dev, A2DP_SINK_UUID);
+-	if (service != NULL)
+-		policy_connect(data, service);
++	if (service == NULL || btd_service_get_state(service) !=
++					BTD_SERVICE_STATE_DISCONNECTED)
++		return FALSE;
++
++	/* The remote is setting up A2DP itself: do not interfere */
++	if (data->avdtp_connected &&
++			data->sink_waits < SINK_REMOTE_SETUP_WAITS) {
++		data->sink_waits++;
++		info("A2DP: remote has AVDTP open, waiting for it (%u)",
++							data->sink_waits);
++		data->sink_timer = timeout_add_seconds(SINK_RETRY_TIMEOUT,
++							policy_connect_sink,
++							data, NULL);
++		return FALSE;
++	}
++
++	data->sink_retries++;
++	policy_connect(data, service);
+ 
+ 	return FALSE;
+ }
+ 
+-static void policy_set_sink_timer(struct policy_data *data)
++static void policy_set_sink_timer_secs(struct policy_data *data,
++							unsigned int secs)
+ {
+ 	if (data->sink_timer > 0)
+ 		timeout_remove(data->sink_timer);
+ 
+-	data->sink_timer = timeout_add_seconds(SINK_RETRY_TIMEOUT,
+-							policy_connect_sink,
++	data->sink_waits = 0;
++	data->sink_timer = timeout_add_seconds(secs, policy_connect_sink,
+ 							data, NULL);
+ }
+ 
++static void policy_set_sink_timer(struct policy_data *data)
++{
++	policy_set_sink_timer_secs(data, SINK_RETRY_TIMEOUT);
++}
++
+ static void sink_cb(struct btd_service *service, btd_service_state_t old_state,
+ 						btd_service_state_t new_state)
+ {
+@@ -470,7 +527,8 @@
+ 			policy_connect(data, sink);
+ 		else if (btd_service_get_state(sink) !=
+ 						BTD_SERVICE_STATE_CONNECTED)
+-			policy_set_sink_timer(data);
++			policy_set_sink_timer_secs(data,
++						SINK_AFTER_REMOTE_HS_TIMEOUT);
+ 		break;
+ 	case BTD_SERVICE_STATE_DISCONNECTING:
+ 		break;

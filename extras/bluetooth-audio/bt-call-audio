@@ -131,6 +131,38 @@ def cards():
     return {c["name"]: c for c in pactl_json("list", "cards")}
 
 
+def is_call_device(name):
+    return ".Voice_Call_" in (name or "")
+
+
+def best_device(kind):
+    """The device to use instead of a call device: a Bluetooth headset
+    first, then the sound card's normal device with the highest priority
+    whose port is not unplugged."""
+    best, best_key = None, None
+    for d in pactl_json("list", kind):
+        name = d.get("name") or ""
+        if is_call_device(name) or name.endswith(".monitor"):
+            continue
+        port = d.get("active_port")
+        if any(p.get("name") == port and p.get("availability") == "not available"
+               for p in d.get("ports") or []):
+            continue
+        try:
+            prio = int((d.get("properties") or {}).get("priority.session", 0))
+        except ValueError:
+            prio = 0
+        key = (name.startswith("bluez_"), prio)
+        if best_key is None or key > best_key:
+            best, best_key = name, key
+    return best
+
+
+def call_devices():
+    return [d.get("name") for kind in ("sinks", "sources")
+            for d in pactl_json("list", kind) if is_call_device(d.get("name"))]
+
+
 def bt_card(cs):
     for name, c in cs.items():
         if name.startswith("bluez_card.") and any(p in c.get("profiles", {}) for p in HFP_PROFILES):
@@ -238,6 +270,10 @@ class Daemon:
         self.relinks = 0        # link reopened this call
         self.idle = 0           # checks that found the headset source not running
         self.stray = None       # since when a call profile is on without a call
+        self.hfp_idle = None    # since when a headset is on HFP without a call
+        self.after_call = time.monotonic()  # until when to check for call leftovers
+        self.leftover = 0       # checks that found a call device after the call
+        self.rebuilt = False    # selected HiFi again to remove a left over call device
         self.vsync = None       # (call sink, headset sink) volumes last synced
         self.switching = False  # we selected the Bluetooth profile ourselves
         self.early = False      # took the call before callaudiod switched
@@ -426,6 +462,56 @@ class Daemon:
                 callaudiod_speaker(False)
         self.update()
 
+    def fix_call_leftovers(self):
+        """After a call the default output can stay on a call device of the
+        sound card (the call stack makes them the default during a call), and
+        a call device can outlive its profile: then every sound plays to an
+        output that only works during a call, and nothing is heard."""
+        for kind, get, set_ in (("sinks", "get-default-sink", "set-default-sink"),
+                                ("sources", "get-default-source", "set-default-source")):
+            cur = pactl(get, check=False).stdout.strip()
+            if not is_call_device(cur):
+                continue
+            best = best_device(kind)
+            if best:
+                log("no call, but the default", kind[:-1], "is", cur, "- switching to", best)
+                pactl(set_, best)
+        left = call_devices()
+        if not left:
+            self.leftover = 0
+            return
+        self.leftover += 1
+        if self.leftover == 3 and not self.rebuilt:
+            log("no call, but call devices are left over:", ", ".join(left),
+                "- selecting HiFi again")
+            self.rebuilt = True
+            set_profile(ALSA_CARD, "HiFi")
+        elif self.leftover == 6:
+            log("call devices are still left over:", ", ".join(left))
+
+    def fix_idle_hfp(self, bt):
+        """A car kit can connect hands-free well before A2DP. WirePlumber
+        then selects the hands-free profile, the only one there is, and
+        stays on it when A2DP arrives, so music plays over the narrowband
+        call link. Without a call and without anyone recording from the
+        headset, switch to the best A2DP profile once it is available."""
+        prof = bt.get("active_profile") or ""
+        a2dp = [(v.get("priority", 0), n) for n, v in (bt.get("profiles") or {}).items()
+                if n.startswith("a2dp-sink") and v.get("available", True)]
+        busy = any(d.get("state") == "RUNNING" and (d.get("name") or "").startswith("bluez_input.")
+                   for d in pactl_json("list", "sources")) if a2dp else True
+        if not prof.startswith("headset-head-unit") or not a2dp or busy:
+            self.hfp_idle = None
+            return
+        now = time.monotonic()
+        if self.hfp_idle is None:
+            self.hfp_idle = now
+        elif now - self.hfp_idle > 3:
+            best = max(a2dp)[1]
+            log("no call, but", bt["name"], "is on", prof, "- switching to", best)
+            set_profile(bt["name"], best)
+            self.hfp_idle = None
+
     def route(self):
         cs = cards()
         alsa = cs.get(ALSA_CARD)
@@ -439,6 +525,12 @@ class Daemon:
             self.relinks = 0
         if not voice and mm is False:
             self.earpiece = False
+        if voice or mm:
+            self.after_call = time.monotonic() + 120
+            self.leftover = 0
+            self.rebuilt = False
+        elif time.monotonic() < self.after_call:
+            self.fix_call_leftovers()
         if voice and mm is False and not self.bt_name:
             # left over after a call: callaudiod selects a call profile at
             # hang-up and does not always switch back (or its switch fails
@@ -453,6 +545,11 @@ class Daemon:
                 return
         else:
             self.stray = None
+
+        if not voice and mm is False and not self.bt_name and bt:
+            self.fix_idle_hfp(bt)
+        else:
+            self.hfp_idle = None
 
         if self.bt_name:
             if self.early and mm is False and prof == BT_PROFILE:
@@ -562,7 +659,8 @@ class Daemon:
             # a holder that exits causes no card event: look every 2 s
             while True:
                 time.sleep(2)
-                if self.holder is not None or self.stray is not None:
+                if self.holder is not None or self.stray is not None \
+                        or self.hfp_idle is not None:
                     events.put(True)
 
         threading.Thread(target=tick, daemon=True).start()
