@@ -661,6 +661,23 @@ which announces them to bluetoothd.
 - NewPipe sends the artist as a single string; bluez rejected the player,
   so the car could neither show nor control it.
 
+### Playback and suspend
+
+`extras/playback-inhibit/` is a user service that keeps the phone from
+suspending while audio plays or a Bluetooth audio device is connected:
+gnome-settings-daemon otherwise suspends during music or podcasts, and a
+suspend drops headsets and car kits. It marks this in
+`$XDG_RUNTIME_DIR/playback-inhibit.active` for `wake-sync`, which suspends
+through logind and does not see gnome-session inhibitors. Like Android, it
+pauses the playing media players when a Bluetooth audio device disconnects,
+and during phone calls, continuing those it paused when the last call ends.
+
+```sh
+sudo install -m 0755 extras/playback-inhibit/playback-inhibit /usr/local/bin/
+sudo install -m 0644 extras/playback-inhibit/playback-inhibit.service /etc/systemd/user/
+systemctl --user enable --now playback-inhibit
+```
+
 ## Location
 
 The modem's GPS works through ModemManager and geoclue: outdoors the first fix

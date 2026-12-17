@@ -16,7 +16,8 @@
 #                       wakes to the timer's own run
 #
 # The phone stays awake if the screen is on (a call rings, or someone pressed
-# the power button), during calls, and if a program blocks suspend.
+# the power button), during calls, while audio plays or a Bluetooth audio
+# device is connected (see playback-inhibit), and if a program blocks suspend.
 
 WINDOW=${WAKE_SYNC_WINDOW:-75}
 RESUME_WINDOW=${WAKE_RESUSPEND_WINDOW:-10}
@@ -56,6 +57,16 @@ if mmcli -m any --voice-list-calls 2>/dev/null | grep -q "/Call/"; then
 	echo "call in progress, staying awake"
 	exit 0
 fi
+# playback-inhibit (user session) marks playback and connected Bluetooth
+# audio devices; its gnome-session inhibitor does not reach logind
+for m in /run/user/*/playback-inhibit.active; do
+	[ -e "$m" ] || continue
+	read -r pid why < "$m"
+	if kill -0 "$pid" 2>/dev/null; then
+		echo "$why, staying awake"
+		exit 0
+	fi
+done
 
 echo "suspending again"
 # respects programs that block suspend: then this fails and the phone stays awake

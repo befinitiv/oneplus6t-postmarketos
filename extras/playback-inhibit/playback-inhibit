@@ -1,0 +1,216 @@
+#!/usr/bin/python3
+# playback-inhibit: keep the phone from suspending while audio plays or a
+# Bluetooth audio device is connected.
+#
+# gnome-settings-daemon suspends after the idle timeout even while a player
+# app plays music or a podcast, unless the app inhibits suspend itself, which
+# many do not. A suspend also drops Bluetooth headsets and car kits: the
+# controller cannot wake the phone, so calls then ring on the phone, and a car
+# reconnecting after each wake sends "play" again. While a playback stream is
+# running (not paused) or a Bluetooth audio device is connected, this holds a
+# gnome-session inhibitor for suspend, and marks it in
+# $XDG_RUNTIME_DIR/playback-inhibit.active for wake-sync, which suspends
+# through logind. The screen still turns off as usual.
+#
+# Like Android, it also pauses all playing media players (MPRIS) when a
+# Bluetooth audio device disconnects, so playback does not continue on the
+# loudspeaker after leaving the car or switching off the headphones.
+# During phone calls (from ringing until the last call ended) it pauses the
+# players that are playing and afterwards continues those it paused.
+
+import json
+import os
+import signal
+import subprocess
+import threading
+import time
+
+from gi.repository import Gio, GLib
+
+RELEASE_AFTER = 15  # seconds without playback before suspend is allowed again
+IGNORED_ROLES = {"Loopback", "event", "Notification", "notification"}
+
+
+def bluetooth_audio():
+    """Names of connected Bluetooth audio devices (their sound cards)."""
+    try:
+        out = subprocess.run(["pactl", "-f", "json", "list", "cards"],
+                             capture_output=True, text=True, timeout=10).stdout
+        cards = json.loads(out or "[]")
+    except (subprocess.SubprocessError, ValueError):
+        return None
+    return [(c.get("properties") or {}).get("device.description") or c["name"]
+            for c in cards if c.get("name", "").startswith("bluez_card.")]
+
+
+def playing():
+    try:
+        out = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"],
+                             capture_output=True, text=True, timeout=10).stdout
+        streams = json.loads(out or "[]")
+    except (subprocess.SubprocessError, ValueError):
+        return None
+    names = []
+    for s in streams:
+        p = s.get("properties") or {}
+        if s.get("corked") or p.get("media.role") in IGNORED_ROLES:
+            continue
+        names.append(p.get("application.name") or p.get("media.name") or "audio")
+    return names
+
+
+def player_status(bus, name):
+    try:
+        return bus.call_sync(name, "/org/mpris/MediaPlayer2",
+                             "org.freedesktop.DBus.Properties", "Get",
+                             GLib.Variant("(ss)", ("org.mpris.MediaPlayer2.Player",
+                                                   "PlaybackStatus")),
+                             GLib.VariantType("(v)"), Gio.DBusCallFlags.NONE,
+                             2000, None).unpack()[0]
+    except GLib.Error:
+        return None
+
+
+def player_call(bus, name, method, why):
+    try:
+        bus.call_sync(name, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player",
+                      method, None, None, Gio.DBusCallFlags.NONE, 2000, None)
+        print("%s: %s %s" % (why, method.lower(), name[len("org.mpris.MediaPlayer2."):]),
+              flush=True)
+        return True
+    except GLib.Error as e:
+        print("%s: %s %s failed: %s" % (why, method.lower(), name, e.message), flush=True)
+        return False
+
+
+def pause_players(bus, why):
+    """Pause every MPRIS player that is playing; returns those paused."""
+    try:
+        names = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                              "org.freedesktop.DBus", "ListNames", None,
+                              GLib.VariantType("(as)"), Gio.DBusCallFlags.NONE,
+                              -1, None).unpack()[0]
+    except GLib.Error:
+        return []
+    paused = []
+    for name in names:
+        if (name.startswith("org.mpris.MediaPlayer2.")
+                and player_status(bus, name) == "Playing"
+                and player_call(bus, name, "Pause", why)):
+            paused.append(name)
+    return paused
+
+
+def watch_calls(bus):
+    """Pause playback while there are phone calls, and continue it after."""
+    lock = threading.Lock()
+    state = {"calls": 0, "paused": []}
+    p = subprocess.Popen(["gdbus", "monitor", "--system",
+                          "--dest", "org.freedesktop.ModemManager1"],
+                         stdout=subprocess.PIPE, text=True)
+    for line in p.stdout:
+        if ".Modem.Voice.CallAdded " in line:
+            with lock:
+                state["calls"] += 1
+                if state["calls"] == 1:
+                    state["paused"] = pause_players(bus, "call")
+        elif ".Modem.Voice.CallDeleted " in line:
+            with lock:
+                state["calls"] = max(0, state["calls"] - 1)
+                if state["calls"] == 0:
+                    for name in state["paused"]:
+                        # not if the user played or stopped it meanwhile
+                        if player_status(bus, name) == "Paused":
+                            player_call(bus, name, "Play", "call ended")
+                    state["paused"] = []
+    print("gdbus monitor ended", flush=True)
+    os._exit(1)
+
+
+class Inhibitor:
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.cookie = None
+        self.why = None
+        self.mark = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"),
+                                 "playback-inhibit.active")
+
+    def call(self, method, args, rtype):
+        return self.bus.call_sync("org.gnome.SessionManager", "/org/gnome/SessionManager",
+                                  "org.gnome.SessionManager", method, args,
+                                  GLib.VariantType(rtype) if rtype else None,
+                                  Gio.DBusCallFlags.NONE, -1, None)
+
+    def hold(self, why):
+        if why == self.why:
+            return
+        old = self.cookie
+        # flag 4: suspend
+        self.cookie = self.call("Inhibit", GLib.Variant("(susu)", (
+            "playback-inhibit", 0, why, 4)), "(u)").unpack()[0]
+        if old is not None:
+            self.call("Uninhibit", GLib.Variant("(u)", (old,)), None)
+        with open(self.mark, "w") as f:
+            f.write("%d %s\n" % (os.getpid(), why))
+        self.why = why
+        print("%s: suspend inhibited" % why, flush=True)
+
+    def release(self):
+        if self.cookie is not None:
+            self.call("Uninhibit", GLib.Variant("(u)", (self.cookie,)), None)
+            self.cookie = self.why = None
+            print("suspend allowed again", flush=True)
+        try:
+            os.unlink(self.mark)
+        except FileNotFoundError:
+            pass
+
+
+def main():
+    inh = Inhibitor()
+    inh.release()  # a mark left over from a crash
+    wake = threading.Event()
+
+    def stop(*_):
+        inh.release()
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+
+    def feed():
+        p = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, text=True)
+        for line in p.stdout:
+            if "sink-input" in line or "on card" in line:
+                wake.set()
+        print("pactl subscribe ended", flush=True)
+        os._exit(1)
+
+    threading.Thread(target=feed, daemon=True).start()
+    threading.Thread(target=watch_calls, args=(inh.bus,), daemon=True).start()
+    last_play = 0.0
+    prev_bt = None
+    while True:
+        bt = bluetooth_audio()
+        if bt is not None and prev_bt is not None and set(prev_bt) - set(bt):
+            pause_players(inh.bus, "Bluetooth audio disconnected")
+        if bt is not None:
+            prev_bt = bt
+        names = playing()
+        now = time.monotonic()
+        if names:
+            last_play = now
+            inh.hold("Playing audio: " + ", ".join(sorted(set(names))))
+        elif bt:
+            inh.hold("Bluetooth audio connected: " + ", ".join(sorted(set(bt))))
+        elif names is not None and bt is not None and now - last_play > RELEASE_AFTER:
+            inh.release()
+        # look again on stream and card changes; after playback stopped,
+        # also every few seconds until the inhibitor is released
+        pending = inh.cookie is not None and not names and not bt
+        wake.wait(5 if pending else None)
+        wake.clear()
+        time.sleep(0.2)
+
+
+if __name__ == "__main__":
+    main()

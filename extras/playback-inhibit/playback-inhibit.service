@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep the phone from suspending while audio plays
+PartOf=graphical-session.target
+After=graphical-session.target pipewire-pulse.service
+
+[Service]
+ExecStart=/usr/local/bin/playback-inhibit
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target
