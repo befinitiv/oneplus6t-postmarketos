@@ -399,8 +399,8 @@ the phone away.
 
 GNOME suspends the phone after 15 minutes on battery with the screen off, and
 from then on mail and chat apps receive nothing until the phone wakes.
-`extras/wake-sync/` wakes the phone every 10 minutes with a systemd timer,
-gives the apps 75 seconds to sync, and suspends it again if the screen is
+`extras/wake-sync/` wakes the phone every 15 minutes with a systemd timer,
+gives the apps 40 seconds to sync, and suspends it again if the screen is
 still off and no call is in progress. It does nothing when the phone was
 awake anyway. GNOME does not suspend again by itself after such a wake, as
 there was no user activity.
@@ -411,9 +411,11 @@ sudo install -m 0644 extras/wake-sync/wake-sync.service extras/wake-sync/wake-sy
 sudo systemctl enable --now wake-sync.timer
 ```
 
-The window is set with `WAKE_SYNC_WINDOW` (seconds) in the service. The
-75 seconds every 10 minutes keep the phone awake about 12% of the time; see
-the measurement below.
+The window is set with `WAKE_SYNC_WINDOW` (seconds) in the service. 40
+seconds every 15 minutes keep the phone awake about 5% of the time. The
+measurement below still used 75 seconds every 10 minutes (about 12%); with
+Waydroid kept awake the phone draws about 95 mA in these windows and about
+24 mA suspended, so the windows had cost about as much as the suspend.
 
 ### Waking without the user
 
@@ -439,7 +441,7 @@ the screen on for a minute and awake for a quarter of an hour.
   every resume. If the screen is still off after 10 seconds
   (`WAKE_RESUSPEND_WINDOW`), long enough for ModemManager to fetch an SMS,
   and no call is in progress, it suspends the phone again. Timer wakes keep
-  their 75 second window.
+  their 40 second window.
 
 ```sh
 sudo install -m 0755 extras/wake-sync/wake-sync /usr/local/bin/
@@ -732,11 +734,15 @@ opened. `waydroid-session.service` starts it with the graphical session.
 Android also goes to sleep when its 60 s screen timeout runs out, and
 Waydroid then freezes the whole container, so the messengers received
 nothing until an app was opened again. The script keeps Android's virtual
-screen on (`svc power stayon true`). Multi-window mode keeps Android's home
-screen from opening as an empty window when the session starts:
-`waydroid prop set persist.waydroid.multi_windows true` (as the user, with
-the session running; it is kept in Android's data).
-Waydroid still maps and closes a window right after the session starts,
+screen on (`svc power stayon true`). This also matters for suspend: a
+frozen container can leave an app thread stuck in a FUSE request, and the
+kernel then fails every suspend attempt ("Freezing user space processes
+failed").
+Waydroid's multi-window mode (`waydroid prop set
+persist.waydroid.multi_windows true`, as the user) is not used: it gives
+every app a desktop title bar with close and maximize buttons instead of
+Android's navigation buttons.
+Waydroid maps and closes a window right after the session starts,
 which left Phosh's home folded on the bare wallpaper; phosh r107 fixes that.
 
 ```sh

@@ -3,12 +3,12 @@
 #
 # GNOME only suspends after a period of user inactivity, and it does not
 # suspend again after a wake without user activity. But the phone wakes up
-# without any: wake-sync.timer wakes it every 10 minutes so that mail and chat
+# without any: wake-sync.timer wakes it every 15 minutes so that mail and chat
 # apps can fetch new messages, and the modem wakes it for calls and SMS, and
 # every minute or two to sync its file system through rmtfs. Without this the
 # phone then stayed awake, with the screen off, until it was next used.
 #
-#   wake-sync           run by wake-sync.timer: give apps WINDOW (75) seconds
+#   wake-sync           run by wake-sync.timer: give apps WINDOW (40) seconds
 #                       to sync, then suspend again
 #   wake-sync --resume  run by wake-resuspend.service after every resume:
 #                       suspend again after RESUME_WINDOW (10) seconds, long
@@ -19,7 +19,7 @@
 # the power button), during calls, while audio plays or a Bluetooth audio
 # device is connected (see playback-inhibit), and if a program blocks suspend.
 
-WINDOW=${WAKE_SYNC_WINDOW:-75}
+WINDOW=${WAKE_SYNC_WINDOW:-40}
 RESUME_WINDOW=${WAKE_RESUSPEND_WINDOW:-10}
 BL=/sys/class/backlight/ae94000.dsi.0/bl_power
 

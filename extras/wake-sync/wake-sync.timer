@@ -1,8 +1,8 @@
 [Unit]
-Description=Wake the phone every 10 minutes to fetch mail and messages
+Description=Wake the phone every 15 minutes to fetch mail and messages
 
 [Timer]
-OnCalendar=*:0/10
+OnCalendar=*:0/15
 AccuracySec=1s
 WakeSystem=true
 
