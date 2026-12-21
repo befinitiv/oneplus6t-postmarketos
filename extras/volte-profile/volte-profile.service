@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep the VoLTE carrier profile active in the modem
+After=ModemManager.service
+Wants=ModemManager.service
+
+[Service]
+ExecStart=/usr/local/bin/volte-profile
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

@@ -86,6 +86,134 @@ speaker_off() {
 	cset "QUAT_MI2S_RX Audio Mixer MultiMedia1" 0
 }
 
+# Call volume on the loudspeaker. The voice output goes from the DSP straight
+# to the speaker amplifier, past the codec and the sound server: the volume
+# keys only change the volume of the call sink, i.e. the earpiece profile's
+# codec volume. The amplifier has its own volume (kernel control
+# "mono Amp Volume", 0..254 = -127..0 dB).
+#
+# Earpiece and speaker keep separate volumes, both remembered across calls
+# in $STATE: while the call is on the earpiece, the call sink's volume is the
+# earpiece volume; on the speaker it is the speaker volume, and the amplifier
+# follows it as 30 * log10(p / 100) dB (100 % = 0 dB, 32 % = -15 dB, 10 % =
+# -30 dB, not lower than AMP_FLOOR_DB). On every switch, and when a call
+# starts, the sink gets the volume saved for the new output, so the volume
+# slider shows it. Outside of speaker calls the amplifier stays at 0 dB.
+AMP_CTL=${AMP_CTL:-mono Amp Volume}
+AMP_FLOOR_DB=${AMP_FLOOR_DB:--60}
+CALL_SINK=${CALL_SINK:-alsa_output.platform-sound.Voice_Call__Earpiece__sink}
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/call-speaker-switch
+mkdir -p "$STATE"
+
+sink_percent() {
+	pactl get-sink-volume "$1" 2>/dev/null | awk '
+		{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+%$/) { print $i + 0; exit } }'
+}
+
+# amplifier value for a speaker volume in percent
+amp_value() {
+	awk -v p="$1" -v floor="$AMP_FLOOR_DB" 'BEGIN {
+		db = p > 0 ? 30 * log(p / 100) / log(10) : floor
+		if (db < floor + 0) db = floor
+		if (db > 0) db = 0
+		printf "%d\n", 254 + 2 * db
+	}'
+}
+
+# none, earpiece or speaker
+call_mode() {
+	pactl list short sinks 2>/dev/null | cut -f2 | grep -qx "$CALL_SINK" || { echo none; return; }
+	if speaker_route; then echo speaker; else echo earpiece; fi
+}
+
+amp_set() {
+	cur=$(amixer -c "$ALSA_CARD" cget name="$AMP_CTL" 2>/dev/null | sed -n 's/^ *: values=//p')
+	# kernel without the control
+	[ -n "$cur" ] || return 0
+	if [ "$cur" != "$1" ]; then
+		log "amplifier volume $cur -> $1"
+		amixer -q -c "$ALSA_CARD" cset name="$AMP_CTL" "$1"
+	fi
+}
+
+# The volume keys change the default sink. With a Bluetooth headset
+# connected, that stays the headset's sink when the call is moved from it to
+# the earpiece or the speaker, and the keys change the headset instead. So
+# while the call is on the earpiece or speaker, the call sink is made the
+# configured default; WirePlumber's previous setting is restored afterwards.
+DEFAULT_KEY=default.configured.audio.sink
+
+metadata_value() {
+	pw-metadata -n default 0 "$1" 2>/dev/null | sed -n "s/.* value:'\(.*\)' type:.*/\1/p"
+}
+
+default_sync() {
+	if [ "$1" = none ]; then
+		[ -f "$STATE/default" ] || return 0
+		old=$(cat "$STATE/default")
+		rm -f "$STATE/default"
+		if [ "$old" = - ]; then
+			pw-metadata -n default -d 0 "$DEFAULT_KEY" >/dev/null
+		else
+			pw-metadata -n default 0 "$DEFAULT_KEY" "$old" Spa:String:JSON >/dev/null
+		fi
+		log "default output restored"
+		return 0
+	fi
+	case "$(metadata_value default.audio.sink)" in
+	*"\"$CALL_SINK\""*) return 0 ;;
+	esac
+	if [ ! -f "$STATE/default" ]; then
+		old=$(metadata_value "$DEFAULT_KEY")
+		echo "${old:--}" > "$STATE/default"
+	fi
+	log "default output: the call sink"
+	pw-metadata -n default 0 "$DEFAULT_KEY" "{ \"name\": \"$CALL_SINK\" }" Spa:String:JSON >/dev/null
+}
+
+vol_sync_locked() {
+	mode=$(call_mode)
+	prev=$(cat "$STATE/mode" 2>/dev/null)
+	default_sync "$mode"
+	vol=
+	[ "$mode" = none ] || vol=$(sink_percent "$CALL_SINK")
+	if [ "$mode" != "$prev" ]; then
+		echo "$mode" > "$STATE/mode"
+		if [ "$mode" != none ] && [ -n "$vol" ]; then
+			saved=$(cat "$STATE/$mode" 2>/dev/null)
+			if [ -n "$saved" ] && [ "$saved" != "$vol" ]; then
+				log "$mode volume: $vol% -> $saved%"
+				pactl set-sink-volume "$CALL_SINK" "$saved%"
+				vol=$saved
+			fi
+		fi
+	fi
+	[ "$mode" != none ] && [ -n "$vol" ] && echo "$vol" > "$STATE/$mode"
+	if [ "$mode" = speaker ] && [ -n "$vol" ]; then
+		amp_set "$(amp_value "$vol")"
+	else
+		amp_set 254
+	fi
+}
+
+amp_sync() {
+	( flock 9; vol_sync_locked ) 9> "$STATE/lock"
+}
+
+# follows volume and profile changes (the speaker route itself is switched
+# by apply(), which calls amp_sync)
+amp_follow() {
+	while :; do
+		amp_sync
+		pactl subscribe 2>/dev/null | while read -r ev; do
+			case "$ev" in
+			*"on sink #"*|*"on card #"*|*"on server"*) amp_sync ;;
+			esac
+		done
+		sleep 2
+	done
+}
+
 # waits until the card's active profile is $2, at most 5 s
 wait_profile() {
 	for i in 1 2 3 4 5 6 7 8 9 10; do
@@ -116,6 +244,7 @@ apply() {
 				fi
 				log "speaker 1: call audio to the loudspeaker"
 				speaker_on
+				amp_sync
 				rm -f "$REQUEST"
 			else
 				rm -f "$REQUEST"
@@ -123,6 +252,7 @@ apply() {
 					log "speaker 0: call audio to the earpiece"
 					speaker_off
 				fi
+				amp_sync
 				if [ "$cur" = "$SPEAKER_PROFILE" ]; then
 					log "speaker 0: '$cur' -> '$EARPIECE_PROFILE'"
 					set_profile "$dev" "$EARPIECE_PROFILE"
@@ -145,6 +275,8 @@ if [ "$1" = set ]; then
 	apply "$2"
 	exit
 fi
+
+amp_follow &
 
 dbus-monitor --session "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/mobian_project/CallAudio'" |
 while read -r line; do

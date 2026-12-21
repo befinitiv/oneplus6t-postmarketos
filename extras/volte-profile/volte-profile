@@ -1,0 +1,62 @@
+#!/bin/sh
+# Keep a VoLTE carrier profile (MBN) active in the modem.
+#
+# The modem picks its carrier profile from the SIM at every start (boot,
+# modem crash), and has none for every operator; O2 Germany then gets a
+# generic profile without VoLTE. With "Commercial-DT-VOLTE" O2 Germany
+# registers IMS and uses AMR-WB; its EVS profile (Telefonica UK) gave
+# garbled audio. This activates the chosen profile whenever ModemManager
+# reports a modem, unless a call is in progress.
+#
+#   VOLTE_PDC_PROFILE  profile description (qmicli --pdc-list-configs=software)
+#   VOLTE_QMI_DEVICE   default qrtr://0
+
+PROFILE=${VOLTE_PDC_PROFILE:-Commercial-DT-VOLTE}
+DEV=${VOLTE_QMI_DEVICE:-qrtr://0}
+
+configs() {
+	timeout 25 qmicli -d "$DEV" --pdc-list-configs=software 2>/dev/null
+}
+
+# print "<status> <id>" of the profile, e.g. "Active 3F:53:..."
+profile_state() {
+	configs | awk -v p="$PROFILE" '
+		/Description:/ { sub(/.*Description: */, ""); d = $0 }
+		/Status:/ { s = $2 }
+		/ID:/ { if (d == p) print s, $2 }'
+}
+
+call_active() {
+	mmcli -m any --voice-list-calls 2>/dev/null | grep -q "/Call/"
+}
+
+ensure() {
+	n=0
+	while [ $n -lt 6 ]; do
+		st=$(profile_state)
+		case $st in
+		Active\ *) echo "$PROFILE is active"; return 0 ;;
+		Inactive\ *)
+			if call_active; then
+				echo "call in progress, waiting"
+			else
+				echo "activating $PROFILE"
+				timeout 30 qmicli -d "$DEV" --pdc-activate-config="software,${st#* }" || true
+			fi ;;
+		*) echo "modem not ready or $PROFILE not found" ;;
+		esac
+		sleep 10
+		n=$((n + 1))
+	done
+	echo "could not activate $PROFILE"
+	return 1
+}
+
+# every modem ModemManager reports, at start and when one is added (boot,
+# modem restart after a crash); "(-)" marks a removed one
+mmcli -M 2>/dev/null | while read -r line; do
+	case $line in
+	*"(-)"*) ;;
+	*/Modem/*) sleep 5; ensure ;;
+	esac
+done

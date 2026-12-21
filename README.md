@@ -12,7 +12,7 @@ official postmarketOS project and has not been reviewed upstream.
 
 | Recipe | Version | What it changes |
 |---|---|---|
-| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r82 | Bluetooth headsets in calls, kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls, cameras missing after some boots, calls and SMS waking the phone, votes that kept the SoC out of its sleep states, a battery that reported full while discharging, car kits that connected without sound, and Wi-Fi that stayed dead after a firmware crash during suspend |
+| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r83 | Bluetooth headsets in calls, kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls, cameras missing after some boots, calls and SMS waking the phone, votes that kept the SoC out of its sleep states, a battery that reported full while discharging, car kits that connected without sound, Wi-Fi that stayed dead after a firmware crash during suspend, and a volume control for the loudspeaker amplifier (call volume on the speaker) |
 | `device/community/alsa-ucm-conf-sdm845` | 3-r5 | The loudspeaker and Bluetooth headsets as call outputs |
 | `temp/libcamera` | 99990.7.2-r22 | Autofocus and image quality in the software ISP, tuning files, and focus motors that are only powered while a camera streams |
 | `temp/snapshot` | 51.0-r103 | Snapshot camera app that uses the full field of view, follows rotation, records smoothly, takes pictures with the volume keys and opens captures in the image viewer |
@@ -21,6 +21,7 @@ official postmarketOS project and has not been reviewed upstream.
 | `temp/gnome-clocks` | 51.0-r102 | Alarms wake the phone from suspend and turn the screen on |
 | `temp/phoc` | 0.59.0-r102 | Screen rotation turns the old picture into the new orientation instead of blanking the screen, and a slower flick closes the quick settings |
 | `temp/bluez` | 5.88-r104 | Car kits that reconnect get music as well as calls, and their display and buttons control the player that is playing |
+| `extra-repos/systemd/networkmanager` | 99991.58.0-r5 | Mobile data no longer disconnects the modem's other connections, such as the VoLTE connection, at every suspend |
 | `extra-repos/systemd/phosh` | 0.59.0-r108 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck, the volume keys as camera shutter, picking earpiece, speaker or Bluetooth headset in the call screen, a screen that stays off when the phone wakes without the user, a screen that turns on for incoming calls, a shorter swipe to close the quick settings or an app in the overview, the app grid staying open when a window opens and closes right away (Waydroid at session start), and no 5 second wait before each suspend after a wake with the screen off |
 
 ## Cameras
@@ -332,6 +333,45 @@ Install it with:
 sudo install -o root -g root -m 0755 extras/networkmanager/60-wwan-wifi-switch /etc/NetworkManager/dispatcher.d/
 ```
 
+## VoLTE
+
+The phone can make calls over LTE (VoLTE) with O2 Germany, with AMR-WB
+(wideband) audio. Without it, every call falls back to 3G or 2G.
+
+The modem picks a carrier configuration (MBN) from the SIM at every start,
+and has none for O2 Germany: it takes a generic one without VoLTE. With
+"Commercial-DT-VOLTE" (Telekom), the phone registers for VoLTE on O2's
+network and calls use AMR-WB. "Telefonica_UK_Commercial" also registers, but
+O2 then picks EVS and the audio from the other side is garbled (each tone
+four times higher). 81voltd (Alpine package, enabled by postmarketOS) brings
+up the IMS connection the modem asks for.
+
+- `extras/volte-profile/`: the modem goes back to the generic configuration
+  at every start (boot, or a restart after a modem crash). `volte-profile` is
+  a system service that activates the configured profile
+  (`VOLTE_PDC_PROFILE`, default `Commercial-DT-VOLTE`) whenever ModemManager
+  reports a modem, unless a call is in progress. It takes effect without a
+  modem restart.
+- `networkmanager`: NetworkManager disconnected all of the modem's
+  connections when it took its own mobile data connection down, which it
+  does at every suspend. That included the IMS connection: VoLTE was gone
+  during every suspend, and the reconnects on resume raced NetworkManager's
+  own until ModemManager answered "InvalidHandle" and mobile data stayed dead
+  until a reboot. It now disconnects only its own connection.
+
+Tested: mobile data and VoLTE registration after forced suspend cycles (the
+IMS connection now stays up through suspend), calls over VoLTE with
+earpiece, speaker and Bluetooth headset, and the profile coming back after a
+reboot.
+
+Which profiles the modem has: `qmicli -d qrtr://0 --pdc-list-configs=software`.
+
+```sh
+sudo install -m 0755 extras/volte-profile/volte-profile /usr/local/bin/
+sudo install -m 0644 extras/volte-profile/volte-profile.service /etc/systemd/system/
+sudo systemctl enable --now volte-profile
+```
+
 ## Wi-Fi
 
 The Wi-Fi firmware of the WCN3990 runs on the modem, and crashes now and
@@ -388,6 +428,36 @@ sudo install -m 0755 extras/call-speaker/call-speaker-switch /usr/local/bin/
 sudo install -m 0644 extras/call-speaker/call-speaker-switch.service /etc/systemd/user/
 systemctl --user enable --now call-speaker-switch
 ```
+
+### Call volume
+
+On the loudspeaker the volume keys changed the earpiece instead. The call's
+voice goes from the DSP straight to the loudspeaker amplifier (TFA9894), past
+the codec and PipeWire, and nothing on that path had a volume control: the
+amplifier driver's volume steps come from its firmware container, which has a
+single step per profile. The kernel now adds "mono Amp Volume" to the
+amplifier driver. It sets the amplifier's own volume (0 to -127 dB in 0.5 dB
+steps, applied by its firmware) and applies it again after each start of the
+amplifier.
+
+`call-speaker-switch` gives the earpiece and the speaker separate volumes,
+both remembered across calls (in `~/.local/state/call-speaker-switch`):
+
+- On the earpiece, the call sink's volume is the earpiece volume. On the
+  speaker it is the speaker volume, and the amplifier follows it as
+  30 * log10(p / 100) dB (100 % = 0 dB, 32 % = -15 dB, 10 % = -30 dB, not
+  below -60 dB). Outside of speaker calls the amplifier stays at 0 dB.
+- On every switch, and at the start of each call, the call sink gets the
+  volume saved for the new output, so the volume slider shows it.
+- With a Bluetooth headset connected, the headset's music sink stayed the
+  default sink when the call moved from the headset to the earpiece or the
+  speaker, and the volume keys changed the headset. While the call is on the
+  earpiece or speaker, the call sink is now the configured default;
+  WirePlumber's previous setting comes back afterwards.
+
+Tested in calls: the amplifier volume lowered the speaker by the set amount
+(-24 dB set, 21-22 dB measured), and earpiece and speaker kept their volumes
+across switches, with and without a headset connected.
 
 Android apps in Waydroid sounded quiet because Android's own media volume
 was at 5 of 15: phosh takes the volume keys, so Android never sees them. Set

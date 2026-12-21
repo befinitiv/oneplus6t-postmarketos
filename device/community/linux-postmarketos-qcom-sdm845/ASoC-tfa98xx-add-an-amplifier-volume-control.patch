@@ -1,0 +1,159 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ASoC: tfa98xx: add an amplifier volume control
+
+Calls on the loudspeaker go from the DSP straight to the amplifier, so
+neither the codec nor the sound server can change their volume, and the
+volume steps of the container profiles cannot either when a profile has
+a single step (OnePlus 6T: "mono VOICE_48000 Playback Volume" 0..0).
+
+Add "<name> Amp Volume", which sets the VOL field of the amplifier
+(register 0x51, applied by its firmware in 0.5 dB steps), and apply it
+again after each start, which may reset it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+diff --color -ru a/sound/soc/codecs/tfa98xx-downstream/tfa98xx.c b/sound/soc/codecs/tfa98xx-downstream/tfa98xx.c
+--- a/sound/soc/codecs/tfa98xx-downstream/tfa98xx.c	2026-12-21 20:09:30.354237416 +0100
++++ b/sound/soc/codecs/tfa98xx-downstream/tfa98xx.c	2026-12-21 20:09:49.747581596 +0100
+@@ -29,6 +29,7 @@
+ 
+ /* required for enum tfa9912_irq */
+ #include "tfa98xx_tfafieldnames.h"
++#include <sound/tlv.h>
+ 
+ #define TFA98XX_VERSION TFA98XX_API_REV_STR
+ 
+@@ -112,6 +113,78 @@
+ 	return err;
+ }
+ 
++/*
++ * Amplifier volume: the VOL field (register 0x51, bits 15..8) of the TFA2
++ * devices, applied by the amplifier's firmware in 0.5 dB steps (0 = 0 dB,
++ * 0xff = muted). The profiles' volume steps cannot change the volume when
++ * the container has a single step per profile, and calls on the speaker go
++ * from the DSP straight to the amplifier, so this is the only volume there.
++ */
++#define TFA98XX_AMP_VOL_REG	0x51
++#define TFA98XX_AMP_VOL_MASK	0xff00
++#define TFA98XX_AMP_VOL_SHIFT	8
++#define TFA98XX_AMP_VOL_MAX	254	/* 0 dB; 0 = -127 dB */
++
++static DECLARE_TLV_DB_SCALE(tfa98xx_amp_vol_tlv, -12700, 50, 0);
++
++static int tfa98xx_write_amp_volume(struct tfa98xx *tfa98xx)
++{
++	return regmap_update_bits(tfa98xx->regmap, TFA98XX_AMP_VOL_REG,
++				  TFA98XX_AMP_VOL_MASK,
++				  tfa98xx->amp_attenuation << TFA98XX_AMP_VOL_SHIFT);
++}
++
++static int tfa98xx_info_amp_vol(struct snd_kcontrol *kcontrol,
++				struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	uinfo->count = 1;
++	uinfo->value.integer.min = 0;
++	uinfo->value.integer.max = TFA98XX_AMP_VOL_MAX;
++	return 0;
++}
++
++static int tfa98xx_get_amp_vol(struct snd_kcontrol *kcontrol,
++			       struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *codec = snd_kcontrol_chip(kcontrol);
++	struct tfa98xx *tfa98xx = snd_soc_component_get_drvdata(codec);
++
++	ucontrol->value.integer.value[0] =
++		TFA98XX_AMP_VOL_MAX - tfa98xx->amp_attenuation;
++	return 0;
++}
++
++static int tfa98xx_set_amp_vol(struct snd_kcontrol *kcontrol,
++			       struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *codec = snd_kcontrol_chip(kcontrol);
++	struct tfa98xx *tfa98xx = snd_soc_component_get_drvdata(codec);
++	long value = ucontrol->value.integer.value[0];
++	int change = 0;
++
++	if (value < 0 || value > TFA98XX_AMP_VOL_MAX)
++		return -EINVAL;
++
++	mutex_lock(&tfa98xx_mutex);
++	list_for_each_entry(tfa98xx, &tfa98xx_device_list, list) {
++		int att = TFA98XX_AMP_VOL_MAX - value;
++
++		if (tfa98xx->amp_attenuation == att)
++			continue;
++		tfa98xx->amp_attenuation = att;
++		change = 1;
++		mutex_lock(&tfa98xx->dsp_lock);
++		/* fails while the amplifier is powered down; applied at start */
++		if (tfa98xx_write_amp_volume(tfa98xx))
++			dev_dbg(&tfa98xx->i2c->dev, "amplifier volume deferred\n");
++		mutex_unlock(&tfa98xx->dsp_lock);
++	}
++	mutex_unlock(&tfa98xx_mutex);
++
++	return change;
++}
++
+ /* Wrapper for tfa start */
+ static enum tfa_error tfa98xx_tfa_start(struct tfa98xx *tfa98xx,
+ 					int next_profile, int vstep)
+@@ -145,6 +218,10 @@
+ 		}
+ 	}
+ 
++	/* a start (profile or volume step) may reset the amplifier volume */
++	if (err == tfa_error_ok && tfa98xx->amp_attenuation)
++		tfa98xx_write_amp_volume(tfa98xx);
++
+ 	/* Check and update tap-detection state (in case of profile change) */
+ 
+ 	/* Remove sticky bit by reading it once */
+@@ -660,7 +737,7 @@
+ 	 *	- Stop control on TFA1 devices
+ 	 */
+ 
+-	nr_controls = 2; /* Profile and stop control */
++	nr_controls = 3; /* Profile, stop and amplifier volume control */
+ 
+ 	if (tfa98xx->flags & TFA98XX_FLAG_CALIBRATION_CTL)
+ 		nr_controls += 1; /* calibration */
+@@ -771,6 +848,21 @@
+ 	tfa98xx_controls[mix_index].put = tfa98xx_set_stop_ctl;
+ 	mix_index++;
+ 
++	name = devm_kzalloc(tfa98xx->codec->dev, MAX_CONTROL_NAME, GFP_KERNEL);
++	if (!name)
++		return -ENOMEM;
++
++	scnprintf(name, MAX_CONTROL_NAME, "%s Amp Volume", tfa98xx->fw.name);
++	tfa98xx_controls[mix_index].name = name;
++	tfa98xx_controls[mix_index].iface = SNDRV_CTL_ELEM_IFACE_MIXER;
++	tfa98xx_controls[mix_index].access = SNDRV_CTL_ELEM_ACCESS_READWRITE |
++					     SNDRV_CTL_ELEM_ACCESS_TLV_READ;
++	tfa98xx_controls[mix_index].tlv.p = tfa98xx_amp_vol_tlv;
++	tfa98xx_controls[mix_index].info = tfa98xx_info_amp_vol;
++	tfa98xx_controls[mix_index].get = tfa98xx_get_amp_vol;
++	tfa98xx_controls[mix_index].put = tfa98xx_set_amp_vol;
++	mix_index++;
++
+ 	if (tfa98xx->flags & TFA98XX_FLAG_CALIBRATION_CTL) {
+ 		name = devm_kzalloc(tfa98xx->codec->dev, MAX_CONTROL_NAME,
+ 				    GFP_KERNEL);
+diff --color -ru a/sound/soc/codecs/tfa98xx-downstream/tfa98xx.h b/sound/soc/codecs/tfa98xx-downstream/tfa98xx.h
+--- a/sound/soc/codecs/tfa98xx-downstream/tfa98xx.h	2026-12-21 20:09:30.361435414 +0100
++++ b/sound/soc/codecs/tfa98xx-downstream/tfa98xx.h	2026-12-21 20:09:49.744737325 +0100
+@@ -115,6 +115,8 @@
+ 	struct tfa_device *tfa;
+ 	int vstep;
+ 	int profile;
++	/* amplifier volume (VOL field): attenuation in 0.5 dB steps, 0 = 0 dB */
++	int amp_attenuation;
+ 	int prof_vsteps[TFACONT_MAXPROFS]; /* store vstep per profile (single device) */
+ 
+ #ifdef CONFIG_DEBUG_FS
