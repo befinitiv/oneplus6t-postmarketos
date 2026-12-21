@@ -8,7 +8,7 @@
 # every minute or two to sync its file system through rmtfs. Without this the
 # phone then stayed awake, with the screen off, until it was next used.
 #
-#   wake-sync           run by wake-sync.timer: give apps WINDOW (40) seconds
+#   wake-sync           run by wake-sync.timer: give apps WINDOW (20) seconds
 #                       to sync, then suspend again
 #   wake-sync --resume  run by wake-resuspend.service after every resume:
 #                       suspend again after RESUME_WINDOW (10) seconds, long
@@ -19,26 +19,54 @@
 # the power button), during calls, while audio plays or a Bluetooth audio
 # device is connected (see playback-inhibit), and if a program blocks suspend.
 
-WINDOW=${WAKE_SYNC_WINDOW:-40}
+WINDOW=${WAKE_SYNC_WINDOW:-20}
 RESUME_WINDOW=${WAKE_RESUSPEND_WINDOW:-10}
+PLAYBACK_WAIT=${WAKE_SYNC_PLAYBACK_WAIT:-60}
+IDLE_SUSPEND=${WAKE_SYNC_IDLE_SUSPEND:-600}
 BL=/sys/class/backlight/ae94000.dsi.0/bl_power
 
 screen_off() { [ "$(cat $BL)" = 4 ]; }
 since() { echo $(( $(date +%s) - ${1:-0} )); }
 usec_ts() { systemctl show "$1" -p "$2" --timestamp=unix --value | tr -d @; }
 
-# Only act right after a wake from suspend: if the phone was awake anyway,
-# the normal idle handling applies.
-resumed=$(usec_ts systemd-suspend.service ExecMainExitTimestamp)
-[ -n "$resumed" ] && [ "$(since "$resumed")" -le 60 ] || exit 0
-screen_off || exit 0
+# seconds the graphical session has been idle (logind IdleHint), or nothing
+idle_secs() {
+	s=$(loginctl list-sessions --no-legend | awk '$4 == "seat0" {print $1; exit}')
+	[ -n "$s" ] || return
+	[ "$(loginctl show-session "$s" -p IdleHint --value)" = yes ] || return
+	t=$(loginctl show-session "$s" -p IdleSinceHint --value)
+	[ -n "$t" ] && [ "$t" != 0 ] && since $((t / 1000000))
+}
 
-if [ "$1" = --resume ]; then
+# Act right after a wake from suspend: if the phone was awake anyway, the
+# normal idle handling applies. But GNOME suspends only once per period of
+# user activity, so a phone left awake without any (after audio ended, or a
+# program held it awake) stayed awake until it was next used: the timer
+# also suspends it once the session has been idle for IDLE_SUSPEND seconds.
+# The timer can start this while the resume that it caused is still being
+# finished: wait for systemd-suspend.service, or its time is the old one.
+n=0
+while [ "$(systemctl is-active systemd-suspend.service)" != inactive ] && [ $n -lt 20 ]; do
+	sleep 0.5
+	n=$((n + 1))
+done
+resumed=$(usec_ts systemd-suspend.service ExecMainExitTimestamp)
+screen_off || exit 0
+if [ -z "$resumed" ] || [ "$(since "$resumed")" -gt 60 ]; then
+	[ "$1" != --resume ] || exit 0
+	idle=$(idle_secs)
+	[ -n "$idle" ] && [ "$idle" -ge "$IDLE_SUSPEND" ] || exit 0
+	# still give the apps their window, in case the wake went unnoticed
+	echo "awake with the screen off, idle for ${idle}s, syncing for ${WINDOW}s"
+	sleep "$WINDOW"
+elif [ "$1" = --resume ]; then
 	sleep "$RESUME_WINDOW"
-	# a timer wake: wake-sync.service gives the apps their longer window
+	# a timer wake: wake-sync.service gives the apps their longer window.
+	# Only this very resume counts: the phone can wake again on its own
+	# right after the window, and that wake must be handled here.
 	trig=$(usec_ts wake-sync.timer LastTriggerUSec)
-	if [ -n "$trig" ] && [ "$(since "$trig")" -le $((RESUME_WINDOW + 60)) ] ||
-	   [ "$(systemctl is-active wake-sync.service)" != inactive ]; then
+	if [ "$(systemctl is-active wake-sync.service)" != inactive ] ||
+	   { [ -n "$trig" ] && [ $((resumed - trig)) -le 5 ] && [ $((trig - resumed)) -le 5 ]; }; then
 		exit 0
 	fi
 	# a later suspend and resume started its own run
@@ -59,14 +87,31 @@ if mmcli -m any --voice-list-calls 2>/dev/null | grep -q "/Call/"; then
 fi
 # playback-inhibit (user session) marks playback and connected Bluetooth
 # audio devices; its gnome-session inhibitor does not reach logind
-for m in /run/user/*/playback-inhibit.active; do
-	[ -e "$m" ] || continue
-	read -r pid why < "$m"
-	if kill -0 "$pid" 2>/dev/null; then
-		echo "$why, staying awake"
-		exit 0
-	fi
+playing() {
+	for m in /run/user/*/playback-inhibit.active; do
+		[ -e "$m" ] || continue
+		read -r pid why < "$m"
+		kill -0 "$pid" 2>/dev/null && return 0
+	done
+	return 1
+}
+# Apps that sync play short sounds (a notification in Waydroid lasts about
+# 20 s), and nothing would suspend the phone again after them: wait up to
+# PLAYBACK_WAIT seconds for such a sound to end.
+waited=0
+while playing && [ "$waited" -lt "$PLAYBACK_WAIT" ]; do
+	sleep 2
+	waited=$((waited + 2))
 done
+if playing; then
+	echo "$why, staying awake"
+	exit 0
+fi
+[ "$waited" = 0 ] || echo "playback ended after ${waited}s"
+if ! screen_off; then
+	echo "screen turned on, staying awake"
+	exit 0
+fi
 
 echo "suspending again"
 # respects programs that block suspend: then this fails and the phone stays awake

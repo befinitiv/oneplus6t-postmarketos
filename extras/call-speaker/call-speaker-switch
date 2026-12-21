@@ -7,7 +7,8 @@
 # makes a separate profile for each output device of the call verb instead,
 # "Voice Call (Earpiece, Mic)" and "Voice Call (Mic, Speaker)", so the port
 # switch does nothing. callaudiod still reports the new SpeakerState; this
-# script follows it by switching between the two call profiles.
+# script follows it: it keeps the earpiece profile and moves the call audio
+# to the loudspeaker with the mixer (see speaker_on below).
 #
 # WirePlumber selects the highest priority "Voice Call" profile when a call
 # starts and the best normal profile when it ends. The profile is set with
@@ -51,6 +52,49 @@ set_profile() {
 	pw-cli set-param "$1" Profile "{ index: $idx, save: false }" >/dev/null 2>&1
 }
 
+# The mixer routes of the UCM "Speaker" device. Switching the profile instead
+# makes PipeWire close and reopen the call profile's PCMs; that stops the
+# DSP's microphone port under the running call and the other side hears
+# nothing until the call goes back to the earpiece. With the mixer the PCMs
+# stay open. The verb's DisableSequence resets these routes when the call ends.
+ALSA_CARD=${ALSA_CARD:-0}
+SPEAKER_ROUTE="QUAT_MI2S_RX Voice Mixer VoiceMMode1"
+REQUEST=${XDG_RUNTIME_DIR:-/tmp}/call-speaker-request
+
+cset() {
+	amixer -q -c "$ALSA_CARD" cset name="$1" "$2" || log "setting '$1' failed"
+}
+
+speaker_route() {
+	amixer -c "$ALSA_CARD" cget name="$SPEAKER_ROUTE" 2>/dev/null | grep -q "values=on"
+}
+
+# Only the voice output moves: the earpiece routes stay on. The codec's
+# earpiece and microphone chains must not power down under the running call
+# (cut and restored, they stay silent); with the voice port on the speaker,
+# the earpiece only gets the sound server's own sounds.
+speaker_on() {
+	cset "QUAT_MI2S_RX Audio Mixer MultiMedia1" 1
+	# moves the voice output to the speaker amplifier
+	cset "QUAT_MI2S_RX Voice Mixer VoiceMMode1" 1
+}
+
+speaker_off() {
+	# moves the voice output back to the codec (the route is still on)
+	cset "SLIMBUS_0_RX Voice Mixer VoiceMMode1" 1
+	cset "QUAT_MI2S_RX Voice Mixer VoiceMMode1" 0
+	cset "QUAT_MI2S_RX Audio Mixer MultiMedia1" 0
+}
+
+# waits until the card's active profile is $2, at most 5 s
+wait_profile() {
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		[ "$(active_profile "$1")" = "$2" ] && return 0
+		sleep 0.5
+	done
+	return 1
+}
+
 apply() {
 	want=$1
 	# The speaker may be switched on while the call is still being set up,
@@ -60,10 +104,30 @@ apply() {
 		cur=$([ -n "$dev" ] && active_profile "$dev")
 		case "$cur" in
 		"Voice Call"*)
-			[ "$want" = 1 ] && target=$SPEAKER_PROFILE || target=$EARPIECE_PROFILE
-			[ "$cur" = "$target" ] && return 0
-			log "speaker $want: '$cur' -> '$target'"
-			set_profile "$dev" "$target"
+			if [ "$want" = 1 ]; then
+				speaker_route && [ "$cur" = "$EARPIECE_PROFILE" ] && return 0
+				touch "$REQUEST"
+				if [ "$cur" != "$EARPIECE_PROFILE" ]; then
+					# e.g. from the Bluetooth headset
+					log "speaker 1: '$cur' -> '$EARPIECE_PROFILE'"
+					set_profile "$dev" "$EARPIECE_PROFILE"
+					wait_profile "$dev" "$EARPIECE_PROFILE" ||
+						log "earpiece profile did not become active"
+				fi
+				log "speaker 1: call audio to the loudspeaker"
+				speaker_on
+				rm -f "$REQUEST"
+			else
+				rm -f "$REQUEST"
+				if speaker_route; then
+					log "speaker 0: call audio to the earpiece"
+					speaker_off
+				fi
+				if [ "$cur" = "$SPEAKER_PROFILE" ]; then
+					log "speaker 0: '$cur' -> '$EARPIECE_PROFILE'"
+					set_profile "$dev" "$EARPIECE_PROFILE"
+				fi
+			fi
 			return
 			;;
 		esac
@@ -73,6 +137,14 @@ apply() {
 	done
 	log "speaker $want: no call profile active ('$cur'), ignored"
 }
+
+# "call-speaker-switch set 0|1": switch once and exit (bt-call-audio uses
+# this for the call screen's output menu, so it does not depend on callaudiod
+# accepting the request)
+if [ "$1" = set ]; then
+	apply "$2"
+	exit
+fi
 
 dbus-monitor --session "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/mobian_project/CallAudio'" |
 while read -r line; do

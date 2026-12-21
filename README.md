@@ -12,8 +12,8 @@ official postmarketOS project and has not been reviewed upstream.
 
 | Recipe | Version | What it changes |
 |---|---|---|
-| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r81 | Bluetooth headsets in calls, kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls, cameras missing after some boots, calls and SMS waking the phone, votes that kept the SoC out of its sleep states, a battery that reported full while discharging, and car kits that connected without sound |
-| `device/community/alsa-ucm-conf-sdm845` | 3-r4 | The loudspeaker and Bluetooth headsets as call outputs |
+| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r82 | Bluetooth headsets in calls, kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls, cameras missing after some boots, calls and SMS waking the phone, votes that kept the SoC out of its sleep states, a battery that reported full while discharging, car kits that connected without sound, and Wi-Fi that stayed dead after a firmware crash during suspend |
+| `device/community/alsa-ucm-conf-sdm845` | 3-r5 | The loudspeaker and Bluetooth headsets as call outputs |
 | `temp/libcamera` | 99990.7.2-r22 | Autofocus and image quality in the software ISP, tuning files, and focus motors that are only powered while a camera streams |
 | `temp/snapshot` | 51.0-r103 | Snapshot camera app that uses the full field of view, follows rotation, records smoothly, takes pictures with the volume keys and opens captures in the image viewer |
 | `temp/calls` | 51.1-r101 | Pick earpiece, speaker or Bluetooth headset in the call screen |
@@ -332,6 +332,16 @@ Install it with:
 sudo install -o root -g root -m 0755 extras/networkmanager/60-wwan-wifi-switch /etc/NetworkManager/dispatcher.d/
 ```
 
+## Wi-Fi
+
+The Wi-Fi firmware of the WCN3990 runs on the modem, and crashes now and
+then. If the phone suspended while the driver waited for the restarted
+firmware, the restart collided with the resume and Wi-Fi stayed dead until a
+reboot. The kernel now keeps the system awake from the crash until the
+restart is done (at most 30 seconds). Seen twice on one day since: the
+driver reported "device successfully recovered" and Wi-Fi was back within
+ten seconds both times.
+
 ## Calls
 
 The speaker button in the call app did nothing: the call audio always came
@@ -349,9 +359,25 @@ from the earpiece. Three changes make speakerphone work:
   UCM, PipeWire makes a separate profile for each call output instead,
   "Voice Call (Earpiece, Mic)" and "Voice Call (Mic, Speaker)", so the port
   switch does nothing. `call-speaker-switch` is a user service that follows
-  callaudiod's speaker state and switches between the two profiles. It sets
-  them without saving, as WirePlumber would otherwise restore the speaker
-  profile after the call.
+  callaudiod's speaker state. It does not switch to the speaker profile:
+  a profile switch makes PipeWire close and reopen its PCMs, which stops the
+  DSP's microphone port under the running call, and the other side heard
+  nothing while the loudspeaker was on. Cutting and restoring the codec's
+  earpiece route under the call silenced the earpiece the same way. So
+  PipeWire stays on the earpiece profile, and the script only moves the
+  call's voice output to the loudspeaker amplifier with the mixer, and back.
+  The UCM verb resets those routes when the call ends.
+- The DSP's ports to the codec and the speaker amplifier only run while an
+  ordinary PCM uses them; the call's own voice PCMs don't count. When
+  PipeWire suspended the idle call output, or a profile change replaced it,
+  the earpiece went silent. `bt-call-audio` therefore keeps a silent stream
+  on the call output and microphone while a call runs on the sound card.
+
+Tested with automated calls (the phone calls a SIP line on the PC, which
+measures test tones in both directions, with the PC as Bluetooth headset):
+every switch between earpiece, speaker and headset, music playing when the
+call starts, a call that ends on the speaker, and the headset disconnecting
+and reconnecting during a call.
 
 This needs PipeWire as the audio backend, as WirePlumber switches to the call
 profile when a call starts:
@@ -400,7 +426,7 @@ the phone away.
 GNOME suspends the phone after 15 minutes on battery with the screen off, and
 from then on mail and chat apps receive nothing until the phone wakes.
 `extras/wake-sync/` wakes the phone every 15 minutes with a systemd timer,
-gives the apps 40 seconds to sync, and suspends it again if the screen is
+gives the apps 20 seconds to sync, and suspends it again if the screen is
 still off and no call is in progress. It does nothing when the phone was
 awake anyway. GNOME does not suspend again by itself after such a wake, as
 there was no user activity.
@@ -411,8 +437,8 @@ sudo install -m 0644 extras/wake-sync/wake-sync.service extras/wake-sync/wake-sy
 sudo systemctl enable --now wake-sync.timer
 ```
 
-The window is set with `WAKE_SYNC_WINDOW` (seconds) in the service. 40
-seconds every 15 minutes keep the phone awake about 5% of the time. The
+The window is set with `WAKE_SYNC_WINDOW` (seconds) in the service. 20
+seconds every 15 minutes keep the phone awake about 3% of the time. The
 measurement below still used 75 seconds every 10 minutes (about 12%); with
 Waydroid kept awake the phone draws about 95 mA in these windows and about
 24 mA suspended, so the windows had cost about as much as the suspend.
@@ -441,7 +467,18 @@ the screen on for a minute and awake for a quarter of an hour.
   every resume. If the screen is still off after 10 seconds
   (`WAKE_RESUSPEND_WINDOW`), long enough for ModemManager to fetch an SMS,
   and no call is in progress, it suspends the phone again. Timer wakes keep
-  their 40 second window.
+  their 20 second window. Only the resume the timer caused counts as a timer
+  wake: the phone often woke again on its own a few seconds after the
+  window, and that wake used to be taken for the timer's and left the phone
+  awake until the next timer, about half of each night.
+- A sound that is still playing at the end of a window (a notification in
+  Waydroid) is waited for, up to 60 seconds (`WAKE_SYNC_PLAYBACK_WAIT`),
+  instead of keeping the phone awake for good: one such sound kept it awake
+  a whole night.
+- As a safety net, each timer run also suspends a phone that is awake with
+  the screen off while the session has been idle for 10 minutes
+  (`WAKE_SYNC_IDLE_SUSPEND`, from logind's idle hint), after giving the
+  apps their window.
 
 ```sh
 sudo install -m 0755 extras/wake-sync/wake-sync /usr/local/bin/

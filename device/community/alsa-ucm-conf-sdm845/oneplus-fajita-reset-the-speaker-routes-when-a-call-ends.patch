@@ -1,0 +1,27 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] OnePlus 6T: reset the speaker routes when a call ends
+
+Switching between the "Voice Call (Earpiece, Mic)" and "Voice Call (Mic,
+Speaker)" profiles makes PipeWire close and reopen the PCMs. That stops the
+DSP's microphone port (SLIMBUS_0_TX) under the running call: the voice PCMs
+are only prepared, not started, so they don't keep it running, and the port
+delivers silence after its restart. The other side then hears nothing while
+the loudspeaker is on.
+
+call-speaker-switch therefore keeps the earpiece profile and moves the call
+to the loudspeaker with the mixer. Reset those routes with the verb, so a
+call that ends on the loudspeaker leaves nothing behind.
+---
+--- a/ucm2/OnePlus/fajita/VoiceCall.conf
++++ b/ucm2/OnePlus/fajita/VoiceCall.conf
+@@ -31,6 +31,10 @@
+ 	]
+ 
+ 	DisableSequence [
++		# the speaker routes call-speaker-switch sets with the mixer
++		cset "name='QUAT_MI2S_RX Audio Mixer MultiMedia1' 0"
++		cset "name='QUAT_MI2S_RX Voice Mixer VoiceMMode1' 0"
++
+ 		cset "name='SLIMBUS_0_RX Audio Mixer MultiMedia1' 0"
+ 		cset "name='MultiMedia2 Mixer SLIMBUS_0_TX' 0"
+ 

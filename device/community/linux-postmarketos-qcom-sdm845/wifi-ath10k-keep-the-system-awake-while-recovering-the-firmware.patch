@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 23:00:00 +0100
+Subject: [PATCH] wifi: ath10k: keep the system awake while recovering the
+ firmware
+
+On WCN3990 the firmware runs on the modem, and a firmware crash restarts
+the modem. The device restart only begins once the firmware is up again,
+some seconds later. If the system suspends in the meantime, the restart
+collides with the suspend/resume reconfiguration, WMI commands time out,
+and after four failed attempts the device is wedged: Wi-Fi stays dead
+until reboot, as toggling it only hits the warning in ath10k_start().
+The same crash without a suspend attempt recovered in eight seconds.
+
+Hold a wakeup source from the firmware going down until the restart
+completes or the device is wedged, at most 30 seconds.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+diff --color -ru a/net/wireless/ath/ath10k/core.c b/net/wireless/ath/ath10k/core.c
+--- a/drivers/net/wireless/ath/ath10k/core.c
++++ b/drivers/net/wireless/ath/ath10k/core.c
+@@ -2503,6 +2503,7 @@
+ 		ath10k_err(ar, "consecutive fail %d times, will shutdown driver!",
+ 			   atomic_read(&ar->fail_cont_count));
+ 		ar->state = ATH10K_STATE_WEDGED;
++		__pm_relax(ar->recovery_ws);
+ 		return;
+ 	}
+ 
+@@ -2531,8 +2532,19 @@
+ 	queue_work(ar->workqueue, &ar->restart_work);
+ }
+ 
++void ath10k_core_hold_awake_for_recovery(struct ath10k *ar)
++{
++	/* A system suspend while the device is being restarted makes the
++	 * restart fail, after which it ends up wedged.
++	 */
++	pm_wakeup_ws_event(ar->recovery_ws, ATH10K_RECOVERY_WAKE_MS, false);
++}
++EXPORT_SYMBOL(ath10k_core_hold_awake_for_recovery);
++
+ void ath10k_core_start_recovery(struct ath10k *ar)
+ {
++	ath10k_core_hold_awake_for_recovery(ar);
++
+ 	/* Use workqueue_aux to avoid blocking recovery tracking */
+ 	queue_work(ar->workqueue_aux, &ar->recovery_check_work);
+ }
+@@ -2622,6 +2634,7 @@
+ 		fallthrough;
+ 	case ATH10K_STATE_WEDGED:
+ 		ath10k_warn(ar, "device is wedged, will not restart\n");
++		__pm_relax(ar->recovery_ws);
+ 		break;
+ 	case ATH10K_STATE_UTF:
+ 		ath10k_warn(ar, "firmware restart in UTF mode not supported\n");
+@@ -3743,6 +3756,9 @@
+ 	if (ret)
+ 		goto err_free_coredump;
+ 
++	/* Without it recovery still works, just without blocking suspend */
++	ar->recovery_ws = wakeup_source_register(dev, "ath10k_recovery");
++
+ 	return ar;
+ 
+ err_free_coredump:
+@@ -3764,6 +3780,8 @@
+ 
+ void ath10k_core_destroy(struct ath10k *ar)
+ {
++	wakeup_source_unregister(ar->recovery_ws);
++
+ 	destroy_workqueue(ar->workqueue);
+ 
+ 	destroy_workqueue(ar->workqueue_aux);
+diff --color -ru a/net/wireless/ath/ath10k/core.h b/net/wireless/ath/ath10k/core.h
+--- a/drivers/net/wireless/ath/ath10k/core.h
++++ b/drivers/net/wireless/ath/ath10k/core.h
+@@ -13,6 +13,7 @@
+ #include <linux/if_ether.h>
+ #include <linux/types.h>
+ #include <linux/pci.h>
++#include <linux/pm_wakeup.h>
+ #include <linux/uuid.h>
+ #include <linux/time.h>
+ #include <linux/leds.h>
+@@ -89,6 +90,7 @@
+ 				  IEEE80211_IFACE_SKIP_SDATA_NOT_IN_DRIVER)
+ #define ATH10K_RECOVERY_TIMEOUT_HZ			(5 * HZ)
+ #define ATH10K_RECOVERY_MAX_FAIL_COUNT			4
++#define ATH10K_RECOVERY_WAKE_MS			30000
+ 
+ struct ath10k;
+ 
+@@ -1063,6 +1065,9 @@
+ 	struct completion target_suspend;
+ 	struct completion driver_recovery;
+ 
++	/* keeps the system awake while the firmware is recovered */
++	struct wakeup_source *recovery_ws;
++
+ 	const struct ath10k_hw_regs *regs;
+ 	const struct ath10k_hw_ce_regs *hw_ce_regs;
+ 	const struct ath10k_hw_values *hw_values;
+@@ -1357,6 +1362,7 @@
+ 		      const struct ath10k_fw_components *fw_components);
+ int ath10k_wait_for_suspend(struct ath10k *ar, u32 suspend_opt);
+ void ath10k_core_stop(struct ath10k *ar);
++void ath10k_core_hold_awake_for_recovery(struct ath10k *ar);
+ void ath10k_core_start_recovery(struct ath10k *ar);
+ int ath10k_core_register(struct ath10k *ar,
+ 			 const struct ath10k_bus_params *bus_params);
+diff --color -ru a/net/wireless/ath/ath10k/mac.c b/net/wireless/ath/ath10k/mac.c
+--- a/drivers/net/wireless/ath/ath10k/mac.c
++++ b/drivers/net/wireless/ath/ath10k/mac.c
+@@ -8174,6 +8174,7 @@
+ 		complete(&ar->driver_recovery);
+ 		atomic_set(&ar->fail_cont_count, 0);
+ 		atomic_set(&ar->pending_recovery, 0);
++		__pm_relax(ar->recovery_ws);
+ 
+ 		if (ar->hw_params.hw_restart_disconnect) {
+ 			list_for_each_entry(arvif, &ar->arvifs, list) {
+diff --color -ru a/net/wireless/ath/ath10k/snoc.c b/net/wireless/ath/ath10k/snoc.c
+--- a/drivers/net/wireless/ath/ath10k/snoc.c
++++ b/drivers/net/wireless/ath/ath10k/snoc.c
+@@ -1394,6 +1394,9 @@
+ 		set_bit(ATH10K_SNOC_FLAG_REGISTERED, &ar_snoc->flags);
+ 		break;
+ 	case ATH10K_QMI_EVENT_FW_DOWN_IND:
++		/* Recovery only starts once the firmware is back up */
++		if (test_bit(ATH10K_SNOC_FLAG_REGISTERED, &ar_snoc->flags))
++			ath10k_core_hold_awake_for_recovery(ar);
+ 		set_bit(ATH10K_SNOC_FLAG_RECOVERY, &ar_snoc->flags);
+ 		set_bit(ATH10K_FLAG_CRASH_FLUSH, &ar->dev_flags);
+ 		break;

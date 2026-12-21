@@ -2,7 +2,7 @@
 maintainer="Casey Connolly <kcxt@postmarketos.org>"
 pkgname=alsa-ucm-conf-sdm845
 pkgver=3
-pkgrel=4
+pkgrel=5
 pkgdesc="ALSA UCM configuration for Qualcomm SDM845 devices"
 url="https://gitlab.com/sdm845-mainline/alsa-ucm-conf"
 arch="aarch64"
@@ -13,6 +13,7 @@ _commit="1b8d290e5aa2ca16b7f2fa8d74910ad19ef88b3a"
 source="$pkgname-$_commit.tar.gz::https://gitlab.com/sdm845-mainline/alsa-ucm-conf/-/archive/$_commit/alsa-ucm-conf-$_commit.tar.gz
 	oneplus-fajita-add-the-speaker-to-voice-calls.patch
 	oneplus-fajita-add-a-bluetooth-headset-to-voice-calls.patch
+	oneplus-fajita-reset-the-speaker-routes-when-a-call-ends.patch
 	"
 options="!check"
 builddir="$srcdir/alsa-ucm-conf-$_commit"
@@ -28,4 +29,5 @@ sha512sums="
 6efa31efc346bdd2c6b07b56ee9b70374745fc4cb8b1585a5125d4674a67cb88ee32f8ae61cad33f2ba4cb54d884d48450fc7e6bcddef8aab7837ff089dad26d  alsa-ucm-conf-sdm845-1b8d290e5aa2ca16b7f2fa8d74910ad19ef88b3a.tar.gz
 077197825ca3b6afd4ffbb8702771b57ab8b8b8de59e8692c08f99886583b8f94b1a8676bb63b1d90e445651ca2b076d914ab9c397f86f215d5f6eff13368791  oneplus-fajita-add-the-speaker-to-voice-calls.patch
 c4bf9caca42f0b9b5c54bea58207eb571c50fc1f18a3bbca393390a58c0a16c1e72b4f67c8b3a417e08c0a164c5f4607fa186dcfbbd36c1379102ae64032ca6e  oneplus-fajita-add-a-bluetooth-headset-to-voice-calls.patch
+1c698d7c284eda0d6d3789583f5db2fc3b4335f6fa5146c709cb62f035b4ab0f7d12d190a1d94b0f02fd63e3c21ed1d5b65629ad0f5efafee0b920f13f6f69ce  oneplus-fajita-reset-the-speaker-routes-when-a-call-ends.patch
 "

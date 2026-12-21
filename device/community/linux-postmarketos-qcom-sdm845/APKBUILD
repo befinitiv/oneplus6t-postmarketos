@@ -5,7 +5,7 @@ maintainer="Casey Connolly <kcxt@postmarketos.org>"
 _flavor="postmarketos-qcom-sdm845"
 pkgname=linux-$_flavor
 pkgver=7.1_rc1
-pkgrel=81
+pkgrel=82
 pkgdesc="Mainline Kernel fork for SDM845 devices"
 arch="aarch64"
 _carch="arm64"
@@ -83,6 +83,7 @@ source="
 	Bluetooth-SCO-let-the-controller-encode-msbc.patch
 	power-supply-bq27xxx-report-discharging-while-current-flows-out.patch
 	Bluetooth-hci_event-announce-connections-encrypted-during-setup.patch
+	wifi-ath10k-keep-the-system-awake-while-recovering-the-firmware.patch
 "
 builddir="$srcdir/linux-$_tag"
 
@@ -174,4 +175,5 @@ cc5623e63a3c0920719e96b259db319840c0e82be61d756fdbdc88a574ed124eecc09142af0a738c
 9dbe872ce764b0589cafda85235ac4ece0438c8a4f84ca4721940006932118efbcace238e0e714c80c6d5d4ee0ec134735b873ca6d9728e085ed711e84518da8  Bluetooth-SCO-let-the-controller-encode-msbc.patch
 92ec3610ca894f502a4cef6cc6969c79a646fc237ee3841ea6d119f93b90502b6790688857c277cf12858786ce1a0e2f5124230cfb025719f7d8f59f4bfe63d5  power-supply-bq27xxx-report-discharging-while-current-flows-out.patch
 8e9d990a1dae8c32b562d8be976769dd2e94873826a6ad823b77438fd1a8ce3cac0e96134619226fbc68a993400a13bb379c5bec140194d89a7d82cda711b33a  Bluetooth-hci_event-announce-connections-encrypted-during-setup.patch
+17c24a716676b73e3ed16aa5ab6d85cf4c299e3de09d9bf6ec7c179dfeeb1f05694c58080ace82d3357ecc217754cad310b050f304dfae6348f06a4d6a5e6a8f  wifi-ath10k-keep-the-system-awake-while-recovering-the-firmware.patch
 "

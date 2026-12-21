@@ -203,6 +203,38 @@ BT_ROUTES = ("SLIMBUS_7_RX Voice Mixer VoiceMMode1", "VoiceMMode1 Capture Mixer 
              "SLIMBUS_7_RX Audio Mixer MultiMedia1", "MultiMedia2 Mixer SLIMBUS_7_TX")
 
 
+# The speaker is no longer a profile of its own: call-speaker-switch moves the
+# call to it with the mixer while PipeWire stays on the earpiece profile (a
+# profile switch reopens the PCMs, and the call loses its microphone). The
+# voice mixer tells where the call is; the request file covers the moment of
+# switching from the headset, when the earpiece profile is briefly active.
+SPEAKER_ROUTE = "QUAT_MI2S_RX Voice Mixer VoiceMMode1"
+SPEAKER_REQUEST = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "call-speaker-request")
+
+
+def speaker_route(card="0"):
+    try:
+        r = subprocess.run(["amixer", "-c", str(card), "cget", "name=" + SPEAKER_ROUTE],
+                           env=ENV, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return "values=on" in r.stdout
+
+
+def speaker_requested():
+    try:
+        return time.time() - os.stat(SPEAKER_REQUEST).st_mtime < 10
+    except OSError:
+        return False
+
+
+def on_speaker(prof):
+    if prof == SPEAKER_PROFILE:
+        return True
+    return prof.startswith("Voice Call") and prof != BT_PROFILE and \
+        (speaker_requested() or speaker_route())
+
+
 def bt_routes_off(alsa):
     """Stop anything still routed to the Bluetooth chip's SLIMbus ports. A
     port that runs while the SCO link comes up stays silent: the chip only
@@ -226,6 +258,19 @@ def callaudiod_speaker(on):
     except GLib.Error as e:
         log("callaudiod EnableSpeaker failed:", e.message)
         return False
+
+
+def speaker_switch(on):
+    """Move the call to the loudspeaker or back, without relying on callaudiod
+    (it sometimes refuses: "card has no usable sink")."""
+    try:
+        r = subprocess.run(["call-speaker-switch", "set", "1" if on else "0"], env=ENV,
+                           capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log("call-speaker-switch failed:", e)
+        return
+    for line in (r.stdout + r.stderr).splitlines():
+        log("call-speaker-switch:", line)
 
 
 def mm_call_active():
@@ -264,6 +309,7 @@ def mm_call_active():
 class Daemon:
     def __init__(self):
         self.holder = None      # pw-record keeping the SCO link up
+        self.keeper = None      # ((sink, source), [streams]) keeping the call ports open
         self.bt_name = None     # bluez card we took over
         self.bt_prev = None     # its profile before the call
         self.bt_addr = None     # its address, to find its source again
@@ -334,6 +380,43 @@ class Daemon:
         # the chip only answers on SLIMbus once the SCO link is up
         if not self.wait(lambda: self.bt_source(self.bt_addr, "RUNNING"), 4):
             log("headset stream did not start")
+
+    def keep_ports(self, prof, mm):
+        """Keep a stream on the sound card's call output and microphone while
+        a call runs on them. The DSP's ports (codec, speaker amplifier) only
+        run while an ordinary PCM uses them: the voice PCMs are only
+        prepared. When the sound server suspends the idle call output, or
+        a profile change replaces it, the ports stop under the call and its
+        audio goes silent in that direction (seen: earpiece silent after
+        headset -> speaker -> earpiece)."""
+        targets = None
+        if mm and prof.startswith("Voice Call") and prof != BT_PROFILE:
+            sinks = [d.get("name") for d in pactl_json("list", "sinks")
+                     if is_call_device(d.get("name"))]
+            srcs = [d.get("name") for d in pactl_json("list", "sources")
+                    if is_call_device(d.get("name")) and not d.get("name").endswith(".monitor")]
+            if sinks and srcs:
+                targets = (sinks[0], srcs[0])
+        if self.keeper and (self.keeper[0] != targets or
+                            any(p.poll() is not None for p in self.keeper[1])):
+            for p in self.keeper[1]:
+                if p.poll() is None:
+                    p.terminate()
+                    try:
+                        p.wait(2)
+                    except subprocess.TimeoutExpired:
+                        p.kill()
+            self.keeper = None
+        if targets and not self.keeper:
+            fmt = ["--raw", "--format=s16le", "--rate=48000", "--channels=2",
+                   "--property=node.dont-reconnect=true"]
+            with open("/dev/zero", "rb") as zero:
+                play = subprocess.Popen(["pacat", "-d", targets[0]] + fmt, stdin=zero, env=ENV,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            rec = subprocess.Popen(["parecord", "-d", targets[1]] + fmt, env=ENV,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.keeper = (targets, [play, rec])
+            log("keeping the call ports open:", *targets)
 
     def check_holder(self):
         """PipeWire closes the SCO link (and tells the headset the call is
@@ -423,7 +506,7 @@ class Daemon:
         bt = bt_card(cs)
         if self.bt_name and prof == BT_PROFILE:
             out = "bluetooth"
-        elif prof == SPEAKER_PROFILE:
+        elif on_speaker(prof):
             out = "speaker"
         elif prof.startswith("Voice Call"):
             out = "earpiece"
@@ -442,13 +525,18 @@ class Daemon:
         log("output selected:", out)
         speaker = self.state[0] == "speaker"
         if out == "speaker":
-            self.earpiece = False
+            # from the earpiece: stay off the headset, or route() takes the
+            # call to it while callaudiod is still switching to the speaker
+            if self.state[0] != "earpiece":
+                self.earpiece = False
             if not speaker:
                 callaudiod_speaker(True)
+                speaker_switch(True)
         elif out == "earpiece":
             self.earpiece = True
             if speaker:
                 callaudiod_speaker(False)
+                speaker_switch(False)
             elif self.bt_name:
                 # close the link: moving the call back onto a link that
                 # stayed open often left the headset silent
@@ -457,9 +545,10 @@ class Daemon:
         elif out == "bluetooth":
             self.earpiece = False
             if speaker:
-                # callaudiod selects the earpiece profile, and route() then
-                # takes the call to the headset
+                # back to the earpiece profile; route() then takes the call
+                # to the headset
                 callaudiod_speaker(False)
+                speaker_switch(False)
         self.update()
 
     def fix_call_leftovers(self):
@@ -521,6 +610,7 @@ class Daemon:
         voice = prof.startswith("Voice Call")
         bt = bt_card(cs)
         mm = mm_call_active()
+        self.keep_ports(prof, mm)
         if mm is False:
             self.relinks = 0
         if not voice and mm is False:
@@ -575,7 +665,7 @@ class Daemon:
                 self.check_holder()
                 if self.holder:
                     self.sync_volume()
-            elif prof == SPEAKER_PROFILE:
+            elif on_speaker(prof):
                 log("speaker selected, releasing the headset")
                 self.release(restore_alsa=False)
                 self.early = False
@@ -587,7 +677,7 @@ class Daemon:
                 set_profile(ALSA_CARD, BT_PROFILE)
             return
 
-        if not bt or prof == SPEAKER_PROFILE or self.earpiece:
+        if not bt or self.earpiece or on_speaker(prof):
             return
         # a call profile alone is not enough: callaudiod also selects one
         # briefly at hang-up. Trust it only when ModemManager can't be asked.
@@ -655,12 +745,25 @@ class Daemon:
             ["gdbus", "monitor", "--system", "--dest", "org.freedesktop.ModemManager1"],
             lambda l: "Call" in l or "StateChanged" in l)).start()
 
+        def speaker_changed(line):
+            # call-speaker-switch moves the call with the mixer, which causes
+            # no card event: look again once it has done so
+            if "SpeakerState" not in line:
+                return False
+            for delay in (1.0, 2.5):
+                threading.Timer(delay, events.put, (True,)).start()
+            return True
+
+        threading.Thread(target=feed, daemon=True, args=(
+            ["gdbus", "monitor", "--session", "--dest", "org.mobian_project.CallAudio"],
+            speaker_changed)).start()
+
         def tick():
             # a holder that exits causes no card event: look every 2 s
             while True:
                 time.sleep(2)
                 if self.holder is not None or self.stray is not None \
-                        or self.hfp_idle is not None:
+                        or self.hfp_idle is not None or self.keeper is not None:
                     events.put(True)
 
         threading.Thread(target=tick, daemon=True).start()
