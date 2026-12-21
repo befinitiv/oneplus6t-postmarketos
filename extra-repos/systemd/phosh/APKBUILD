@@ -7,7 +7,7 @@ maintainer="Stefan Hansson <newbyte@postmarketos.org>"
 pkgname=phosh
 _pkgver=0.59.0
 pkgver=9999$_pkgver
-pkgrel=107
+pkgrel=108
 pkgdesc="Wayland shell for GNOME on mobile devices"
 # armhf: blocked by gnome-shell-schemas
 arch="all !armhf"
@@ -94,6 +94,7 @@ source="https://sources.phosh.mobi/releases/phosh/phosh-${_pkgver/_/.}.tar.xz
 	0010-calls-manager-turn-the-screen-on-for-incoming-calls.patch
 	0011-make-closing-the-quick-settings-and-apps-take-less-swiping.patch
 	0012-home-show-the-app-grid-when-a-window-closes-during-the-fold.patch
+	0013-screen-saver-manager-release-the-suspend-delay-lock-when-the-screen-is-off.patch
 	"
 builddir="$srcdir/$pkgname-${_pkgver/_/.}"
 somask="libphoshsearch.so"
@@ -159,4 +160,5 @@ be9acaf958ed89bbc04ee9b2f5bee98f9536fd3c2ef51e1ed5f073a231d9945ae24e489a06dc0f9c
 7306691d157dff801fc83e53da21ffc82f387ce519d9e3c4222cc4e3df681c717c04788bccb26db82cbe3e2afe22c585a646691d90d0dba7cef8244a19fd53e7  0010-calls-manager-turn-the-screen-on-for-incoming-calls.patch
 f0007a36f3f4dd51a80662e0b366e85939b30a0b0ec85b8bf88a110cd568343489086265bb7bc2571a6899f8de26196ebb3607fd2baa954ac756681287d4075d  0011-make-closing-the-quick-settings-and-apps-take-less-swiping.patch
 41c12979c38ce537751c3b5b99310abfe8bbfae029040ab80ff5c16efdebf0b4c34e7474cf22a9e4c5d1d2f647a852168e609568237a35029639a11e46c3d9a2  0012-home-show-the-app-grid-when-a-window-closes-during-the-fold.patch
+a4e846695b0ee6bb64669731e01b62974bd76e37daecd8afbfad1b1fc94140907eaf3c9a8a1962a6b2f290b79111e34325a104d8e076af43b2ab40d3b8bf53ad  0013-screen-saver-manager-release-the-suspend-delay-lock-when-the-screen-is-off.patch
 "

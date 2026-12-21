@@ -1,0 +1,93 @@
+#!/bin/sh
+# Make Android in Waydroid follow the alert slider: set its ringer mode from
+# feedbackd's profile, which fbd-alert-slider (and Phosh's feedback quick
+# setting) switch. Waydroid's apps play their notification and ring sounds
+# themselves and never see that profile.
+#
+#   full   -> ringer normal
+#   quiet  -> ringer vibrate (no sound)
+#   silent -> ringer silent
+#
+# Android keeps its ringer mode across restarts, so this only acts when the
+# profile changes (and retries while the Waydroid container is down). Do Not
+# Disturb inside Android is left alone.
+#
+# Runs as root (waydroid shell needs it) and reads the profile of the user
+# owning the graphical session (WAYDROID_RINGER_USER, default: the first
+# user with a session bus).
+
+# IAudioService.setRingerModeInternal in LineageOS 20 (Android 13); AOSP's
+# number is 35, LineageOS adds methods before it. Check with
+#   dexdump framework.jar | grep TRANSACTION_setRingerModeInternal
+CODE=${WAYDROID_RINGER_CODE:-40}
+
+user=$WAYDROID_RINGER_USER
+if [ -z "$user" ]; then
+	for b in /run/user/*/bus; do
+		[ -S "$b" ] || continue
+		uid=${b#/run/user/}; uid=${uid%/bus}
+		[ "$uid" -ge 1000 ] && user=$(stat -c %U "/run/user/$uid") && break
+	done
+fi
+[ -n "$user" ] || { echo "no user session yet"; exit 1; }
+uid=$(id -u "$user")
+
+as_user() {
+	runuser -u "$user" -- env XDG_RUNTIME_DIR=/run/user/$uid \
+		DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus "$@"
+}
+
+mode_for() {
+	case $1 in
+	silent) echo 0 ;;
+	quiet) echo 1 ;;
+	*) echo 2 ;;
+	esac
+}
+
+# set the ringer mode; fails while Android is not up
+apply() {
+	timeout 60 waydroid shell -- sh -c \
+		"test \"\$(getprop sys.boot_completed)\" = 1 &&
+		 service call audio $CODE i32 $1 s16 waydroid-ringer >/dev/null &&
+		 dumpsys audio | grep -q '^- mode (internal) = $2'" 2>/dev/null
+}
+
+name_for() {
+	case $1 in 0) echo SILENT ;; 1) echo VIBRATE ;; *) echo NORMAL ;; esac
+}
+
+profile() {
+	as_user gsettings get org.sigxcpu.feedbackd profile | tr -d "'"
+}
+
+# a change of the profile wakes the loop through the FIFO; a pending mode is
+# retried every 30 s until Android takes it
+fifo=$(mktemp -u /run/waydroid-ringer.XXXXXX)
+mkfifo -m 600 "$fifo" || exit 1
+trap '\rm -f "$fifo"; kill $mon 2>/dev/null' EXIT
+trap 'exit 0' INT TERM
+as_user gsettings monitor org.sigxcpu.feedbackd profile > "$fifo" &
+mon=$!
+exec 3< "$fifo"
+
+pending=1
+while true; do
+	if [ -n "$pending" ]; then
+		p=$(profile)
+		m=$(mode_for "$p")
+		if apply "$m" "$(name_for "$m")"; then
+			echo "profile $p: Android ringer $(name_for "$m" | tr A-Z a-z)"
+			pending=
+		fi
+	fi
+	if [ -n "$pending" ]; then
+		# a change or 30 s: try again either way
+		read -t 30 line <&3
+		kill -0 $mon 2>/dev/null || exit 1
+	else
+		# EOF: the monitor ended with the session
+		read line <&3 || exit 1
+		pending=1
+	fi
+done

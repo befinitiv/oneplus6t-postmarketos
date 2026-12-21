@@ -21,7 +21,7 @@ official postmarketOS project and has not been reviewed upstream.
 | `temp/gnome-clocks` | 51.0-r102 | Alarms wake the phone from suspend and turn the screen on |
 | `temp/phoc` | 0.59.0-r102 | Screen rotation turns the old picture into the new orientation instead of blanking the screen, and a slower flick closes the quick settings |
 | `temp/bluez` | 5.88-r104 | Car kits that reconnect get music as well as calls, and their display and buttons control the player that is playing |
-| `extra-repos/systemd/phosh` | 0.59.0-r107 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck, the volume keys as camera shutter, picking earpiece, speaker or Bluetooth headset in the call screen, a screen that stays off when the phone wakes without the user, a screen that turns on for incoming calls,, a shorter swipe to close the quick settings or an app in the overview, and the app grid staying open when a window opens and closes right away (Waydroid at session start) |
+| `extra-repos/systemd/phosh` | 0.59.0-r108 | Switch apps by swiping along the home bar with a sliding animation, a shorter drag up to leave an app, smooth auto brightness, screen rotation that no longer gets stuck, the volume keys as camera shutter, picking earpiece, speaker or Bluetooth headset in the call screen, a screen that stays off when the phone wakes without the user, a screen that turns on for incoming calls, a shorter swipe to close the quick settings or an app in the overview, the app grid staying open when a window opens and closes right away (Waydroid at session start), and no 5 second wait before each suspend after a wake with the screen off |
 
 ## Cameras
 
@@ -788,6 +788,27 @@ sudo install -m 0644 extras/waydroid-messengers/waydroid-messengers.service /etc
 sudo systemctl enable --now waydroid-messengers
 install -Dm 0644 extras/waydroid-messengers/waydroid-session.service ~/.config/systemd/user/waydroid-session.service
 systemctl --user enable waydroid-session
+```
+
+## Alert slider in Waydroid
+
+The alert slider switches feedbackd's profile (`fbd-alert-slider`), which
+silences the native apps. Android apps in Waydroid play their notification
+and ring sounds themselves and kept ringing with the slider on silent.
+`extras/waydroid-ringer/` sets Android's ringer mode from the profile:
+full gives normal, quiet vibrate, silent silent; media playback is not
+affected, and Do Not Disturb inside Android is left as it is. The switch
+reaches Android within a second. Android keeps the ringer mode across
+restarts; a switch while Waydroid is down is applied when it is back.
+
+Android 13 has no shell command for the ringer mode, so the script calls
+the audio service directly (`service call audio 40`, `setRingerModeInternal`
+in LineageOS 20; AOSP numbers it 35).
+
+```sh
+sudo install -m 0755 extras/waydroid-ringer/waydroid-ringer /usr/local/bin/
+sudo install -m 0644 extras/waydroid-ringer/waydroid-ringer.service /etc/systemd/system/
+sudo systemctl enable --now waydroid-ringer
 ```
 
 ## Waydroid after a boot from charging

@@ -1,0 +1,55 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] screen-saver-manager: release the suspend delay lock when the screen is off
+
+Phosh takes a delay lock on suspend after every resume and releases it
+when the screen saver becomes active. When the phone woke without the
+user and the screen stayed off, the screen saver was active all along,
+so the lock was never released: every following suspend waited for
+logind's InhibitDelayMaxSec, and each resume took a new lock and leaked
+the old file descriptor (73 locks after 85 suspends).
+
+Release the lock right away on PrepareForSleep if the screen is already
+blank, take no second lock while one is held, and close an old one
+before storing a new one.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+--- a/src/screen-saver-manager.c
++++ b/src/screen-saver-manager.c
+@@ -426,6 +426,8 @@
+   g_return_if_fail (PHOSH_IS_SCREEN_SAVER_MANAGER (self));
+ 
+   g_variant_get (out_pipe_fd, "h", &idx);
++  /* Don't leak a lock that is still held */
++  phosh_clear_fd (&self->inhibit_suspend_fd, NULL);
+   self->inhibit_suspend_fd = g_unix_fd_list_get (fd_list, idx, &err);
+   if (self->inhibit_suspend_fd < 0) {
+     g_warning ("Failed to get suspend inhibit fd: %s", err->message);
+@@ -440,6 +442,9 @@
+ {
+   g_return_if_fail (PHOSH_IS_SCREEN_SAVER_MANAGER (self));
+ 
++  if (self->inhibit_suspend_fd >= 0)
++    return;
++
+   phosh_dbus_login_manager_call_inhibit (self->logind_manager_proxy,
+                                          "sleep",
+                                          g_get_user_name (),
+@@ -555,6 +560,16 @@
+   g_debug ("Got PrepareForSleep signal: %s", suspending ? "suspend" : "resume");
+   if (suspending) {
+     phosh_lockscreen_manager_set_locked (self->lockscreen_manager, TRUE);
++    /*
++     * The delay lock is released once the screen blanks. If it is blank
++     * already (the phone woke without the user and the screen stayed off),
++     * that won't happen again, so release it right away instead of letting
++     * logind wait for its timeout on every suspend.
++     */
++    if (self->active) {
++      g_debug ("Screen already blank, uninhibited logind suspend handling");
++      phosh_clear_fd (&self->inhibit_suspend_fd, NULL);
++    }
+   } else {
+     PhoshIdleManager *idle_manager;
+ 

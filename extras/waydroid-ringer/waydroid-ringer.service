@@ -1,0 +1,11 @@
+[Unit]
+Description=Make Waydroid follow the alert slider (feedbackd profile to Android ringer mode)
+After=waydroid-container.service
+
+[Service]
+ExecStart=/usr/local/bin/waydroid-ringer
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
