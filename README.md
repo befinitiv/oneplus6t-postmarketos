@@ -12,13 +12,14 @@ official postmarketOS project and has not been reviewed upstream.
 
 | Recipe | Version | What it changes |
 |---|---|---|
-| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r83 | Bluetooth headsets in calls, kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls, cameras missing after some boots, calls and SMS waking the phone, votes that kept the SoC out of its sleep states, a battery that reported full while discharging, car kits that connected without sound, Wi-Fi that stayed dead after a firmware crash during suspend, and a volume control for the loudspeaker amplifier (call volume on the speaker) |
+| `device/community/linux-postmarketos-qcom-sdm845` | 7.1_rc1-r84 | Bluetooth headsets in calls, kernel fixes for the cameras, optical image stabilisation, phase detection data capture, a storage hang, clocks left on in suspend, a display that never fully turned off, speakerphone during calls, cameras missing after some boots, calls and SMS waking the phone, votes that kept the SoC out of its sleep states, a battery that reported full while discharging, car kits that connected without sound, Wi-Fi that stayed dead after a firmware crash during suspend, a volume control for the loudspeaker amplifier (call volume on the speaker), and sensors that were lost after some suspends |
 | `device/community/alsa-ucm-conf-sdm845` | 3-r5 | The loudspeaker and Bluetooth headsets as call outputs |
 | `temp/libcamera` | 99990.7.2-r22 | Autofocus and image quality in the software ISP, tuning files, and focus motors that are only powered while a camera streams |
 | `temp/snapshot` | 51.0-r103 | Snapshot camera app that uses the full field of view, follows rotation, records smoothly, takes pictures with the volume keys and opens captures in the image viewer |
 | `temp/calls` | 51.1-r101 | Pick earpiece, speaker or Bluetooth headset in the call screen |
 | `temp/gnome-settings-daemon` | 51.1-r101 | The screen stays off when the phone wakes without the user, and turns on for alarms and calls after a refused suspend |
 | `temp/gnome-clocks` | 51.0-r102 | Alarms wake the phone from suspend and turn the screen on |
+| `temp/usb-moded-notify` | 0.4.2-r102 | The USB mode notification only shows up when something is plugged in |
 | `temp/phoc` | 0.59.0-r102 | Screen rotation turns the old picture into the new orientation instead of blanking the screen, and a slower flick closes the quick settings |
 | `temp/bluez` | 5.88-r104 | Car kits that reconnect get music as well as calls, and their display and buttons control the player that is playing |
 | `extra-repos/systemd/networkmanager` | 99991.58.0-r5 | Mobile data no longer disconnects the modem's other connections, such as the VoLTE connection, at every suspend |
@@ -324,6 +325,11 @@ internet, and reconnects it 3-6 s after Wi-Fi is gone:
   switched off by hand stays off; mobile data switched on while on Wi-Fi is
   disconnected and comes back once Wi-Fi is gone. With the modem switched off
   it does nothing.
+- Mobile data that is still connecting is only disconnected once it is up:
+  cancelling it halfway left ModemManager unable to disconnect it, and mobile
+  data stayed dead until ModemManager was restarted.
+- Wi-Fi going down for a suspend does not count as Wi-Fi being gone, as
+  NetworkManager reconnects both after the suspend.
 - Calls and SMS are not affected, as the modem stays registered. MMS needs
   mobile data, so it arrives only once the phone is off Wi-Fi.
 

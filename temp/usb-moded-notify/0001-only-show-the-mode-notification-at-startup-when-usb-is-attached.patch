@@ -1,0 +1,84 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] Only show the mode notification at startup when USB is attached
+
+The daemon showed the "USB ... mode" notification at every session start,
+even with nothing plugged in. Only a "USB disconnected" event closes it,
+so it stayed until a cable was plugged in and out again. Check the state
+of the USB device controllers at startup and only show it if one sees a
+host or a charger.
+
+Also don't raise when closing the notification fails because the
+notification server went away.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+--- a/usb-moded-notify.py
++++ b/usb-moded-notify.py
+@@ -4,6 +4,7 @@
+ 
+ import gi
+ import dbus
++import os
+ from time import sleep
+ from dbus.mainloop.glib import DBusGMainLoop
+ 
+@@ -57,6 +58,27 @@
+         return True
+ 
+ 
++def usb_attached():
++    """True if a USB device controller sees a host or charger on the port."""
++    try:
++        states = [
++            open(os.path.join("/sys/class/udc", udc, "state")).read().strip()
++            for udc in os.listdir("/sys/class/udc")
++        ]
++    except OSError:
++        # Unknown: behave as before and show the notification
++        return True
++    return any(state != "not attached" for state in states)
++
++
++def close_quietly(notification):
++    # The notification server may be gone (e.g. the shell restarted)
++    try:
++        notification.close()
++    except GError as error:
++        print(f"Closing the notification failed: {error.message}")
++
++
+ def get_modes():
+     obj = bus.get_object("com.meego.usb_moded", "/com/meego/usb_moded")
+     iface = dbus.Interface(obj, "com.meego.usb_moded")
+@@ -102,7 +124,7 @@
+ 
+     # Close existing notification
+     if notification:
+-        notification.close()
++        close_quietly(notification)
+ 
+     # Try to determine current and available USB modes
+     try:
+@@ -153,7 +175,7 @@
+     global notification
+     if notification:
+         print("Closing notification")
+-        notification.close()
++        close_quietly(notification)
+         notification = None
+ 
+ 
+@@ -173,7 +195,10 @@
+     signal_name="sig_usb_event_ind",
+ )
+ 
+-print("Monitoring USB events...")
+-show_notification()
++print("Monitoring USB events...", flush=True)
++# Only offer modes at startup if something is plugged in, otherwise the
++# notification stays until the next "USB disconnected" event
++if usb_attached():
++    show_notification()
+ loop = GLib.MainLoop()
+ loop.run()

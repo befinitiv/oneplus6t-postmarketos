@@ -24,18 +24,41 @@ wifi_ok() {
 	return 1
 }
 
-active_gsm_uuid() {
-	nmcli -t -f UUID,TYPE c show --active | awk -F: '$2 == "gsm" { print $1; exit }'
+# UUID and state (activating, activated, ...) of the active mobile connection
+active_gsm() {
+	nmcli -t -f UUID,TYPE,STATE c show --active | awk -F: '$2 == "gsm" { print $1, $3; exit }'
+}
+
+# NetworkManager is putting the devices to sleep for a suspend
+going_to_sleep() {
+	[ "$(nmcli -t -f STATE g)" = asleep ] && return 0
+	busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
+		org.freedesktop.login1.Manager PreparingForSleep 2>/dev/null | grep -q true
 }
 
 evaluate() {
 	if wifi_ok; then
-		uuid=$(active_gsm_uuid)
+		set -- $(active_gsm)
+		uuid=$1
 		[ -n "$uuid" ] || return 0
 		echo "$uuid" > $STATE
+		# Cancelling a connection that is still being set up leaves
+		# ModemManager with a stale handle of the data session: from then
+		# on it cannot disconnect it and mobile data stays dead until a
+		# reboot. Its "up" event calls us again once it is connected.
+		if [ "$2" != activated ]; then
+			log "Wi-Fi reaches the internet, mobile data still $2; disconnecting it once connected"
+			return 0
+		fi
 		log "Wi-Fi reaches the internet, disconnecting mobile data ($uuid)"
 		nmcli --wait 0 c down uuid "$uuid" >/dev/null 2>&1
 	elif [ -s $STATE ]; then
+		# Wi-Fi only went down for a suspend: NetworkManager reconnects
+		# both after it, a reconnect now would be cancelled by the suspend.
+		if going_to_sleep; then
+			log "Wi-Fi down for suspend, leaving mobile data off"
+			return 0
+		fi
 		uuid=$(cat $STATE)
 		rm -f $STATE
 		if [ "$(nmcli radio wwan)" != enabled ]; then

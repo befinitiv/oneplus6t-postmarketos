@@ -1,0 +1,38 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] misc: fastrpc: let the freezer freeze tasks waiting for the DSP
+
+hexagonrpcd spends nearly all its time in an invoke that waits for the
+next request of the sensor DSP. At every suspend the freezer woke it
+with a fake signal: the wait ended with -ERESTARTSYS, the context stayed
+queued and the restarted ioctl sent the request to the DSP again. Now and
+then (twice in some 1000 suspends on a OnePlus 6T) the DSP answered that
+with an error, and from then on refused every new attach of the sensors
+PD ("Could not attach to FastRPC node: No space left on device"), so
+hexagonrpcd restarted every 3 s until the next reboot and the sensors
+were gone.
+
+Wait with TASK_FREEZABLE, like wait_event_freezable(), so that the
+freezer freezes the task in its wait instead. Signals still interrupt
+the wait.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011BWCWv9TyCANm2U3imNR7W
+---
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -1231,7 +1231,14 @@
+ 		if (!wait_for_completion_timeout(&ctx->work, 10 * HZ))
+ 			err = -ETIMEDOUT;
+ 	} else {
+-		err = wait_for_completion_interruptible(&ctx->work);
++		/*
++		 * Freezable, so that suspend freezes the task in place: waking
++		 * it with a fake signal ends the wait with -ERESTARTSYS and
++		 * the restarted call sends the request to the DSP a second
++		 * time, which the DSP did not always survive.
++		 */
++		err = wait_for_completion_state(&ctx->work,
++						TASK_INTERRUPTIBLE | TASK_FREEZABLE);
+ 	}
+ 
+ 	if (err)

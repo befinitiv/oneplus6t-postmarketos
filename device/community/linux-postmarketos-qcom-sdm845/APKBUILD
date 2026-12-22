@@ -5,7 +5,7 @@ maintainer="Casey Connolly <kcxt@postmarketos.org>"
 _flavor="postmarketos-qcom-sdm845"
 pkgname=linux-$_flavor
 pkgver=7.1_rc1
-pkgrel=83
+pkgrel=84
 pkgdesc="Mainline Kernel fork for SDM845 devices"
 arch="aarch64"
 _carch="arm64"
@@ -85,6 +85,7 @@ source="
 	Bluetooth-hci_event-announce-connections-encrypted-during-setup.patch
 	wifi-ath10k-keep-the-system-awake-while-recovering-the-firmware.patch
 	ASoC-tfa98xx-add-an-amplifier-volume-control.patch
+	misc-fastrpc-let-the-freezer-freeze-tasks-waiting-for-the-dsp.patch
 "
 builddir="$srcdir/linux-$_tag"
 
@@ -178,4 +179,5 @@ cc5623e63a3c0920719e96b259db319840c0e82be61d756fdbdc88a574ed124eecc09142af0a738c
 8e9d990a1dae8c32b562d8be976769dd2e94873826a6ad823b77438fd1a8ce3cac0e96134619226fbc68a993400a13bb379c5bec140194d89a7d82cda711b33a  Bluetooth-hci_event-announce-connections-encrypted-during-setup.patch
 17c24a716676b73e3ed16aa5ab6d85cf4c299e3de09d9bf6ec7c179dfeeb1f05694c58080ace82d3357ecc217754cad310b050f304dfae6348f06a4d6a5e6a8f  wifi-ath10k-keep-the-system-awake-while-recovering-the-firmware.patch
 ff7334842420f9790b7ace98f3d4ed1f1cf559814b491fd382febec1d66cf5b49c117653f03d29fc6b1d338ba9341dc14f2afdfa23bfa9c4cf6e86592a115d23  ASoC-tfa98xx-add-an-amplifier-volume-control.patch
+1e7821497a58ad5ab5dba38ab7c9e25e62c1e50cc58af49e33e911e4d5e4c1e002011b35960ed91ddc4fc7f743e0d44770b8efea288106319e8be07c89b5de0f  misc-fastrpc-let-the-freezer-freeze-tasks-waiting-for-the-dsp.patch
 "
